@@ -1,0 +1,53 @@
+# Cursor agent folder may contain credentials/auth tokens.
+# Keep skills/rules versioned so the team shares Spec Kit setup;
+# exclude only auth/credential artifacts.
+.cursor/auth/
+.cursor/credentials
+.cursor/credentials.*
+.cursor/.credentials*
+.cursor/logs/
+.cursor/cache/
+
+# OS / editor cruft
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# Logs
+*.log
+logs/
+
+# Environment files
+.env
+.env.*
+!.env.example
+!.env.sample
+
+# Python (in case spec-kit implements a Python project)
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Node (in case spec-kit implements a JS/TS project)
+node_modules/
+.next/
+.nuxt/
+.turbo/
+.parcel-cache/
+coverage/
+
+# Misc
+*.tmp
+*.bak
