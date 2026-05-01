@@ -4,5 +4,37 @@ alwaysApply: true
 
 <!-- SPECKIT START -->
 For additional context about technologies to be used, project structure,
-shell commands, and other important information, read the current plan
+shell commands, and other important information, read the current plan:
+
+- Plan: `specs/001-mvp-pipeline/plan.md`
+- Spec: `specs/001-mvp-pipeline/spec.md`
+- Constitution: `.specify/memory/constitution.md`
+- Research (Phase 0): `specs/001-mvp-pipeline/research.md`
+- Data model (Phase 1): `specs/001-mvp-pipeline/data-model.md`
+- Contracts (Phase 1): `specs/001-mvp-pipeline/contracts/`
+- Quickstart (Phase 1): `specs/001-mvp-pipeline/quickstart.md`
+- Implementation reference: `code-analyzer-build-prompt.md`
+
+**Active feature**: `001-mvp-pipeline` (branch `001-mvp-pipeline`).
+
+**Tech stack** (single Python CLI project, `src/`-layout):
+Python 3.11+, `uv`, `typer` + `rich`, `structlog`, `pydantic` v2 + `pydantic-settings`,
+`anthropic` SDK (Claude Sonnet 4.5, `temperature=0`), `neo4j` driver, `networkx`,
+`pytest` + `respx`. External tools: jQAssistant 2.9.1 at `~/tools/jqassistant`,
+Maven, Git, Neo4j 5.x.
+
+**Architectural invariants** (Constitution Hard Gates I–IV):
+1. Layered storage — graph carries only structural data + reference hashes; never
+   embeds source / spec / summary / Markdown content.
+2. Backend abstraction — all graph access via `GraphStore` Protocol; both
+   `Neo4jGraphStore` and `JsonGraphStore` are first-class.
+3. Grounded specs with confidence — every `MethodSpec` field is `GradedField[T]`
+   with HIGH/MEDIUM/LOW; audit phase samples (default 10%) and uses 90/80
+   thresholds.
+4. Content addressing — `spec_hash = SHA-256(method_source_bytes)`; recursive
+   summary hashing; idempotent stores; zero LLM calls on unchanged inputs.
+
+**Strong principles**: V Reproducibility, VI Cost observability, VII Static
+analysis only (no target-code execution), VIII Single integration points, IX
+Incremental verifiable progress (30–90 min sub-tasks), X Error transparency.
 <!-- SPECKIT END -->
