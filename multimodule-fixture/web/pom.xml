@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0
+                             https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.example</groupId>
+        <artifactId>multimodule-fixture</artifactId>
+        <version>1.0.0</version>
+    </parent>
+
+    <artifactId>web</artifactId>
+    <packaging>jar</packaging>
+    <name>web</name>
+    <description>
+        Web layer: REST controllers (GreetingController, HelloController) and
+        service layer (GreetingService). Depends on the domain module.
+        Provides the cross-module DEPENDS_ON and INVOKES edges for scanner tests.
+    </description>
+
+    <dependencies>
+        <!-- Spring MVC + embedded Tomcat for @RestController / @GetMapping etc. -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+        </dependency>
+
+        <!-- Domain module: brings in Greeting entity, GreetingRepository, and
+             transitively spring-boot-starter-data-jpa.
+             This dependency produces the DEPENDS_ON edge web -> domain in the graph,
+             which the integration test T059 asserts. -->
+        <dependency>
+            <groupId>com.example</groupId>
+            <artifactId>domain</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <!-- Spring Boot plugin repackages the JAR into an executable fat-JAR.
+                 Only declared in the module that contains @SpringBootApplication. -->
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+        </plugins>
+    </build>
+
+</project>

@@ -26,6 +26,18 @@ logs/
 !.env.example
 !.env.sample
 
+# code-analyzer runtime output (never committed)
+output/
+
+# jQAssistant embedded Neo4j runtime store (generated at scan time)
+jqassistant/store/
+
+# Maven build output (compiled bytecode, never committed)
+**/target/
+
+# User-specific config (copy config.toml.example → config.toml and edit)
+config.toml
+
 # Python (in case spec-kit implements a Python project)
 __pycache__/
 *.py[cod]
