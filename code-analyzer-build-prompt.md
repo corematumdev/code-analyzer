@@ -230,13 +230,8 @@ class MethodNode:
     is_generated: bool             # set by generated_detector
     generated_by: str | None       # "lombok", "mapstruct", "jpa_metamodel",
                                     # "annotated_generated", "unknown_synthetic"
-    is_trivial: bool               # set by trivial detector (pass 2 step 10);
-                                    # always False during pass 1 — no methods
-                                    # are detected as trivial until pass 2 ships
-                                    # the detector. The field exists from
-                                    # day one so the schema is stable; the
-                                    # enricher's "skip is_trivial methods" logic
-                                    # works correctly but never fires in pass 1.
+    is_trivial: bool               # set by trivial detector (step 4); enricher
+                                    # skips trivial methods.
     spec_hash: str | None          # reference into SpecStore (None until enriched)
     audit_status: str | None       # "passed", "failed", None (not audited)
 
@@ -570,7 +565,6 @@ code-analyzer enrich
   [--audit-fail-threshold <0.0-1.0>]    # default: 0.80 — block synthesis below this
   [--max-cost <dollars>]                # abort if estimated cost exceeds
   [--dry-run]                            # report cost projection, don't run
-  [--live-llm]                           # use real LLM (off implies tests/mocks)
   [--config <path>]
   [--verbose | -v]
   [--debug | -vv]
@@ -586,7 +580,6 @@ code-analyzer synthesize
   [--module <coordinate>]               # restrict to a single module
   [--max-cost <dollars>]
   [--dry-run]
-  [--live-llm]
   [--force]                              # proceed even if last enrichment audit failed
   [--config <path>]
   [--verbose | -v]
@@ -1487,6 +1480,7 @@ Two passes. After each step, all integration tests run; do not proceed if they f
 - Implement `scanner/translator.py`: jQA results → Pydantic models, with stereotype recognition, request mapping parsing, dependency edge construction.
 - Implement `scanner/source_loader.py`: write source files to SourceStore, record hashes on ClassNodes.
 - Implement `scanner/generated_detector.py` per the appendix: handle Lombok class-level annotations, JPA metamodel, generic @Generated, synthetic-flag fallback. Set is_generated and generated_by on method nodes.
+- Implement `scanner/trivial_detector.py`: detect manually-written getters and setters that survived generated detection (e.g., trivial accessors). Mark as is_trivial=True; enricher skips them.
 - Wire into `cli/scan_cmd.py`. Add scan-stage logging and the verification report.
 - Implement `cli/export_cmd.py` and `cli/import_cmd.py` for moving graphs between backends.
 - Run `code-analyzer scan ./multimodule-fixture --backend neo4j` and `--backend json`. Inspect outputs. Verify both produce equivalent data.
@@ -1544,9 +1538,8 @@ Two passes. After each step, all integration tests run; do not proceed if they f
 
 ### Pass 2: production hardening
 
-**Step 10: Generated-method detection hardening + trivial detection**
+**Step 10: Generated-method detection hardening**
 - Refine `generated_detector.py` for harder cases discovered during pass 1: MapStruct (`@Generated` on the impl class), JPA metamodel (class names ending in `_`), more Lombok variants. The basic Lombok cases already work from pass 1; this step is for the long tail.
-- Implement trivial-method detection: getters and setters that survived generated detection (e.g., manually-written trivial accessors). Mark as is_trivial=True; enricher skips them.
 - Tests: classify methods on user's project; user reviews misclassifications; iterate heuristics.
 
 **Step 11: Checkpointing and explicit resume**

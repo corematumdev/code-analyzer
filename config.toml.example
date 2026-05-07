@@ -1,0 +1,174 @@
+# config.toml.example — copy to config.toml and edit before first run.
+#
+# All values shown here are the defaults used when the key is absent.
+# Every key can be overridden via environment variable using the prefix
+# CODE_ANALYZER_ and double-underscores for nesting:
+#   CODE_ANALYZER_LLM__MODEL=claude-sonnet-4-5
+#   CODE_ANALYZER_GRAPH__BACKEND=jgf
+#   CODE_ANALYZER_GRAPH__NEO4J__URI=bolt://myserver:7687
+#
+# See src/code_analyzer/config.py for the full pydantic-settings model.
+
+# ---------------------------------------------------------------------------
+# LLM
+# ---------------------------------------------------------------------------
+[llm]
+# Anthropic model identifier.
+# Constitution Principle V: temperature MUST be 0.0 — do not change.
+model = "claude-sonnet-4-5"
+temperature = 0.0
+max_tokens = 4096
+
+# Name of the environment variable that holds your Anthropic API key.
+# The key is read at runtime; never put the actual key value here.
+api_key_env = "ANTHROPIC_API_KEY"
+
+# ---------------------------------------------------------------------------
+# Graph backend
+# ---------------------------------------------------------------------------
+[graph]
+# "neo4j" (default) or "jgf" (portable, file-based — no database needed).
+# Can be overridden per-run with `code-analyzer scan --backend jgf`.
+# Constitution Hard Gate II: graph access is always via GraphStore Protocol;
+# changing the backend here requires no code changes.
+backend = "neo4j"
+
+[graph.neo4j]
+uri = "bolt://localhost:7687"
+user = "neo4j"
+
+# Name of the environment variable that holds the Neo4j password.
+# The password is read at runtime; never put the actual value here.
+password_env = "NEO4J_PASSWORD"
+
+database = "neo4j"
+
+[graph.jgf]
+# Where the JGF v2 graph file is written when backend = "jgf".
+output_path = "output/graph.jgf.json"
+
+# ---------------------------------------------------------------------------
+# Scan stage
+# ---------------------------------------------------------------------------
+[scan]
+# Seconds to wait for `mvn compile` per module before aborting that module.
+maven_timeout_seconds = 60
+
+[scan.jqassistant]
+# Name of the jQAssistant CLI binary looked up on PATH.
+binary_name = "jqassistant.sh"
+
+# Seconds to wait for the embedded Neo4j Bolt port to accept connections
+# after jQAssistant starts.
+server_start_timeout_seconds = 30
+
+# Seconds to wait for the jQAssistant scan of a single module.
+scan_timeout_seconds = 300
+
+# Neo4j database name used by the jQAssistant embedded store.
+database = "neo4j"
+
+# ---------------------------------------------------------------------------
+# Enrichment stage
+# ---------------------------------------------------------------------------
+[enrichment]
+# Prompt version recorded on every MethodSpec artifact.
+# Changing this causes all cached specs to be treated as stale (full re-enrichment).
+prompt_version = "enrichment-v1.0"
+
+# ---------------------------------------------------------------------------
+# Audit stage
+# ---------------------------------------------------------------------------
+[audit]
+# Fraction of fresh specs to sample for audit on every enrich run.
+# Set to 0.0 to disable the embedded audit (equivalent to --no-audit).
+ratio = 0.10
+
+# If the pass-rate of the audited sample falls below warn_threshold,
+# a warning is emitted but the run still exits 0.
+warn_threshold = 0.90
+
+# If the pass-rate falls below fail_threshold, the run exits 3 (audit failed).
+# synthesize will refuse to proceed until the audit is resolved (or --force used).
+fail_threshold = 0.80
+
+# ---------------------------------------------------------------------------
+# Synthesis stage
+# ---------------------------------------------------------------------------
+[synthesis]
+# Prompt versions recorded on each summary/document artifact.
+# Changing a version causes the corresponding level to be fully regenerated.
+prompt_version_class     = "synthesis-class-v1.0"
+prompt_version_package   = "synthesis-package-v1.0"
+prompt_version_module    = "synthesis-module-v1.0"
+prompt_version_subsystem = "synthesis-subsystem-v1.0"
+prompt_version_overview  = "synthesis-overview-v1.0"
+
+# A module with >= package_threshold classes switches from collapsed mode
+# (all class summaries fed directly into the module document) to package-level
+# mode (class summaries rolled into package summaries first).
+# See research.md §12 for the rationale.
+package_threshold = 30
+
+# When the project has >= subsystem_threshold non-aggregator modules,
+# a subsystem summary layer is inserted above module documents.
+# See research.md §7 and §12 for the rationale.
+subsystem_threshold = 10
+
+[synthesis.subsystem_overrides]
+# Manually assign a module coordinate to a named subsystem.
+# Format: "<groupId>:<artifactId>:<version>" = "<subsystem-name>"
+# Overrides the default naming-prefix heuristic.
+# Example:
+#   "com.example:billing-tax:1.0" = "billing"
+#   "com.example:billing-core:1.0" = "billing"
+
+# ---------------------------------------------------------------------------
+# Cost tracking and projections
+# ---------------------------------------------------------------------------
+
+# Anthropic pricing for token-based cost projection and tracking.
+# Update this table when Anthropic publishes new pricing.
+[cost.pricing.claude-sonnet-4-5]
+input_per_million  = 3.00   # USD per 1,000,000 input tokens
+output_per_million = 15.00  # USD per 1,000,000 output tokens
+
+# Token-count estimates used by --dry-run cost projections.
+# These are calibrated for typical Spring Boot methods and Maven module sizes.
+# Adjust them if your real-run actuals diverge significantly.
+# See research.md §9 for the projection algorithm.
+
+[cost.estimates.enrichment]
+# Estimate per method spec LLM call.
+input_tokens  = 2500
+output_tokens = 800
+
+[cost.estimates.audit]
+# Estimate per spec audit LLM call.
+input_tokens  = 1500
+output_tokens = 200
+
+[cost.estimates.synthesis.class]
+# Estimate per class summary LLM call.
+input_tokens  = 1500
+output_tokens = 600
+
+[cost.estimates.synthesis.package]
+# Estimate per package summary LLM call (package-level mode only).
+input_tokens  = 4000
+output_tokens = 1200
+
+[cost.estimates.synthesis.module]
+# Estimate per module architecture document LLM call.
+input_tokens  = 8000
+output_tokens = 3000
+
+[cost.estimates.synthesis.subsystem]
+# Estimate per subsystem summary LLM call (subsystem layer only).
+input_tokens  = 12000
+output_tokens = 4000
+
+[cost.estimates.synthesis.system_overview]
+# Estimate for the single system-overview document LLM call.
+input_tokens  = 16000
+output_tokens = 5000

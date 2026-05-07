@@ -1,0 +1,111 @@
+[project]
+name = "code-analyzer"
+version = "0.1.0"
+description = "Scan Java Spring Boot Maven repositories into a structural graph, enrich each method with a grounded LLM-generated specification, and synthesize hierarchical Markdown documentation."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "typer>=0.12",
+    "rich>=13",
+    "structlog>=24",
+    "pydantic>=2",
+    "pydantic-settings>=2",
+    "anthropic>=0.30",
+    "neo4j>=5",
+    "networkx>=3",
+    "lxml>=5",
+]
+
+[project.scripts]
+code-analyzer = "code_analyzer.main:app"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/code_analyzer"]
+
+[tool.uv]
+dev-dependencies = [
+    "pytest>=8",
+    "pytest-cov>=5",
+    "respx>=0.21",
+    "ruff>=0.5",
+    "mypy>=1.10",
+    "types-lxml>=2024",
+    "networkx-stubs>=0.0.1",
+    "testcontainers>=4",
+]
+
+# ---------------------------------------------------------------------------
+# Ruff — Constitution Principle X: no bare except (BLE rule enforced)
+# ---------------------------------------------------------------------------
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle errors
+    "F",    # pyflakes
+    "I",    # isort
+    "B",    # flake8-bugbear
+    "S",    # flake8-bandit (security)
+    "BLE",  # flake8-blind-except — bans bare `except:` and `except Exception: pass`
+    "UP",   # pyupgrade
+    "C4",   # flake8-comprehensions
+    "SIM",  # flake8-simplify
+    "TCH",  # flake8-type-checking
+]
+ignore = [
+    "S101",   # assert in tests is fine
+    "S603",   # subprocess with shell=False is safe
+    "S607",   # partial executable path — unavoidable for jqassistant / mvn
+    "TC001",  # Typer CLI commands require type annotations at runtime (get_type_hints);
+              # moving first-party imports into TYPE_CHECKING blocks would break Typer.
+    "TC003",  # pathlib.Path and stdlib types are used at runtime in function bodies
+              # throughout the codebase; moving them to TYPE_CHECKING is unsafe.
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = [
+    "S",     # test files can use asserts + bare catches for test setup
+    "BLE",   # test files can use broad exception catches for test setup
+    "E501",  # long assertion strings and test data are unavoidably over 100 chars
+]
+
+# ---------------------------------------------------------------------------
+# Mypy — strict mode
+# ---------------------------------------------------------------------------
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_unused_ignores = true
+warn_return_any = true
+show_error_codes = true
+exclude = ["tests/"]
+
+# ---------------------------------------------------------------------------
+# Pytest
+# ---------------------------------------------------------------------------
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra -q"
+markers = [
+    "live_llm: marks tests that call the real Anthropic API (deselect with -m 'not live_llm')",
+    "requires_neo4j: marks tests that need a running Neo4j instance or Docker",
+    "requires_jqassistant: marks tests that invoke the real jQAssistant binary",
+    "requires_maven: marks tests that invoke the real mvn binary",
+]
+
+# ---------------------------------------------------------------------------
+# Coverage
+# ---------------------------------------------------------------------------
+[tool.coverage.run]
+source = ["code_analyzer"]
+omit = ["tests/*"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false
