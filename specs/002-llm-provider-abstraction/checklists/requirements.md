@@ -52,9 +52,14 @@
 - [x] Backward compatibility for existing `config.toml` files explicitly covered (FR-015 legacy-field migration; US1 acceptance scenario 3; SC-010; Edge Cases for legacy and conflicting fields)
 - [x] Failure modes for the migration enumerated (legacy-field-only on a non-Anthropic provider → clear error; both legacy and new field set → sub-table wins, structured-log warning)
 
+## Clarifications Resolved (2026-05-08)
+
+- [x] **Q1 — `EchoProvider` registration path** → Test-only registration via a pytest fixture (Option A). Encoded in: Clarifications section bullet, US2 acceptance scenarios 1–4 (with new scenario 4 covering teardown behavior), FR-016 (closed dispatch + fixture mechanism), the EchoProvider assumption.
+- [x] **Q2 — `config.toml.example` update strategy** → Update to canonical post-refactor form with backward-compat note (Option A). Encoded in: Clarifications section bullet, FR-017, SC-011, refined Edge Case wording about pre-refactor configs.
+
 ## Notes
 
-- This is an internal-architecture refactor, not a product feature. The standard Spec Kit guidance to avoid implementation details is relaxed by design: the Protocol names, file paths, configuration field names, and factory contracts ARE the user-facing contract for the maintaining team. The `Notes for /speckit.clarify and /speckit.plan` section in `spec.md` records this framing for downstream workflows.
-- One open architectural choice — `EchoProvider` registration via test-only path vs. production extension point — is flagged in the spec for `/speckit.clarify` to surface if it deems the question worth asking. If `/speckit.clarify` finds nothing else, that's the question to ask.
-- The configuration schema (where the `model` field lives after the refactor) was initially under-specified in the first pass; it has been pinned in this iteration to per-provider sub-tables (`[llm.<provider>]`) with backward-compatible Pydantic legacy-field migration. See FR-015, SC-010, the Edge Cases section, and the Assumptions section's TOML examples.
-- All checklist items in the five sections above are passing. No remaining open clarifications block `/speckit.plan`.
+- This is an internal-architecture refactor, not a product feature. The standard Spec Kit guidance to avoid implementation details is relaxed by design: the Protocol names, file paths, configuration field names, and factory contracts ARE the user-facing contract for the maintaining team.
+- The configuration schema gap (where the `model` field lives) was caught and resolved during spec drafting — see FR-015, SC-010, the Edge Cases section, and the Assumptions section's TOML examples.
+- The two clarifications resolved in this `/speckit.clarify` session — EchoProvider registration path and `config.toml.example` update strategy — were the spec's only known open architectural decisions. No other ambiguities of significance remained.
+- All checklist items pass. No remaining open clarifications block `/speckit.plan`.

@@ -74,6 +74,30 @@ The Constitution Check section of the implementation plan (`/speckit.plan`)
 MUST verify that the design conforms to both principles before tasks are
 generated.
 
+## Clarifications
+
+### Session 2026-05-08
+
+- Q: How does the test `EchoProvider` get into the factory's dispatch table
+  without polluting production behavior? → A: **Test-only registration via a
+  pytest fixture (Option A).** The production factory keeps a fixed, closed
+  dispatch set (just `"anthropic"` for Feature 002). A pytest fixture or
+  context-manager helper monkey-patches the factory's dispatch dictionary
+  for the duration of a test and restores it on teardown. The production
+  factory exposes no public `register_provider` API; its dispatch is edited
+  only when a real provider is added under
+  `src/code_analyzer/llm/providers/`.
+- Q: How should `config.toml.example` (and other documentation that
+  references LLM configuration) be updated to reflect the new schema?
+  → A: **Update to canonical post-refactor form (Option A).**
+  `config.toml.example` is rewritten to show `provider = "anthropic"` plus
+  an `[llm.anthropic]` sub-table as the primary example, with a short
+  comment noting that pre-refactor top-level form continues to be accepted
+  via the FR-015 legacy-field migration. `README.md` at the repository
+  root is updated to use the canonical form in any LLM-configuration
+  examples it contains. The legacy form is not shown as a parallel
+  commented-out example.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 — Existing behavior preserved (Priority: P1)
@@ -165,17 +189,24 @@ unchanged caller code path.
 
 1. **Given** the post-refactor codebase, **When** a developer creates a
    new file `tests/_fixtures/echo_provider.py` implementing the
-   `LLMProvider` Protocol and adds one entry to the factory's dispatch
-   table, **Then** no other source file requires modification.
+   `LLMProvider` Protocol and registers it via a test-scoped pytest
+   fixture (or equivalent context-manager helper) that monkey-patches the
+   factory's dispatch dictionary for the test's duration, **Then** no
+   production source file requires modification.
 2. **Given** a test config with `[llm].provider = "echo"` and the
-   `EchoProvider` registered, **When** an enrichment-style flow runs through
-   `LLMClient`, **Then** the canned echo response flows back through the
-   façade and existing caller code without changes.
+   `EchoProvider` patched into the factory's dispatch by the test
+   fixture, **When** an enrichment-style flow runs through `LLMClient`,
+   **Then** the canned echo response flows back through the façade and
+   existing caller code without changes.
 3. **Given** the `EchoProvider` test path is exercised, **When**
-   `AnthropicProvider`, `LLMClient`, the enricher, the auditor, and the
-   synthesizer source files are inspected, **Then** none of them have been
-   modified by this story.
-4. **Given** the factory dispatch logic, **When** an unknown provider name
+   `AnthropicProvider`, `LLMClient`, the enricher, the auditor, the
+   synthesizer, and the production factory source files are inspected,
+   **Then** none of them have been modified by this story.
+4. **Given** the test fixture's teardown has run, **When** the factory's
+   dispatch dictionary is inspected from any code path outside the
+   fixture's scope, **Then** `"echo"` is not present and the dispatch
+   contains only the providers registered for production use.
+5. **Given** the factory dispatch logic, **When** an unknown provider name
    is configured, **Then** a clear error names the unknown value and lists
    the valid providers.
 
@@ -245,9 +276,13 @@ and the analyzer starts normally.
   and the install command. The error is distinct from a generic
   `ImportError` so users can act on it.
 - **Existing config.toml without `[llm].provider`**: defaults to
-  `"anthropic"` so no existing config breaks. The default is applied in the
-  Pydantic config model (in code), not by requiring users to edit
-  `config.toml.example`.
+  `"anthropic"` so no existing config breaks. The default is applied at
+  runtime by the Pydantic config model in code; users with a pre-refactor
+  `config.toml` are not required to copy a new value from the updated
+  `config.toml.example` for the analyzer to keep working. (The example
+  file is updated to canonical form per FR-017 to guide *new* users; the
+  legacy-field migration in FR-015 is what keeps *existing* configs
+  working unchanged.)
 - **Pre-refactor config.toml with `[llm].model` (and other provider-
   specific fields) at the top level, no `[llm.anthropic]` sub-table**:
   the Pydantic config model's legacy-field migration (FR-015) accepts the
@@ -373,6 +408,28 @@ and the analyzer starts normally.
   structured-log warning naming the redundant top-level field. Pre-
   refactor `config.toml` files in active use MUST continue to work
   without manual edits.
+- **FR-016**: The production factory's dispatch set MUST be closed: it
+  contains exactly the providers shipped under
+  `src/code_analyzer/llm/providers/`, and the factory MUST NOT expose a
+  public `register_provider`-style API to runtime callers. Test code
+  exercising the extensibility path (US2) MUST use a pytest fixture (or
+  equivalent context-manager helper) that monkey-patches the factory's
+  dispatch dictionary for the test's duration and restores the original
+  dispatch on teardown. After the fixture's teardown, the dispatch
+  dictionary MUST contain only production providers.
+- **FR-017**: `config.toml.example` at the repository root MUST be
+  updated to the canonical post-refactor form (`provider = "anthropic"`
+  plus an `[llm.anthropic]` sub-table containing `model`, `max_tokens`,
+  and `api_key_env`). The example MUST include a short comment noting
+  that pre-refactor top-level form (`[llm].model = …`) continues to be
+  accepted via the FR-015 legacy-field migration. The legacy form MUST
+  NOT appear as a parallel commented-out alternative in the example file.
+  Project documentation that references LLM configuration —
+  specifically `README.md` at the repository root — MUST be updated to
+  show the canonical form in its examples. Per-feature quickstart
+  documents (e.g., `specs/001-mvp-pipeline/quickstart.md`) are not in
+  scope for this requirement; Feature 002 may produce its own quickstart
+  during `/speckit.plan` that demonstrates the canonical form.
 
 ### Key Entities
 
@@ -470,6 +527,13 @@ and the analyzer starts normally.
   configuration that places the same field in both forms (legacy top-
   level and `[llm.anthropic]`) honors the sub-table value and emits a
   structured-log warning naming the redundant top-level field.
+- **SC-011**: After this feature ships, `config.toml.example` and
+  `README.md` show the canonical post-refactor configuration form
+  (`provider = "anthropic"` plus an `[llm.anthropic]` sub-table) as the
+  primary example. The pre-refactor top-level form is referenced only
+  in a short comment or note documenting backward compatibility, never
+  as a parallel example. A new user reading these files first
+  encounters the canonical form.
 
 ## Out of Scope
 
@@ -512,10 +576,15 @@ feature:
   alternative is to colocate them in `provider.py`; the difference is
   stylistic and resolved at planning time without affecting the public
   contract.
-- **`EchoProvider` location.** The test echo provider lives under
-  `tests/_fixtures/echo_provider.py` (or a similar test-fixture path) and
-  is registered in the factory only for test contexts. It is not a runtime
-  provider option.
+- **`EchoProvider` location and registration.** The test echo provider
+  lives under `tests/_fixtures/echo_provider.py`. Registration is via a
+  pytest fixture (or equivalent context-manager helper) that monkey-
+  patches the factory's dispatch dictionary for the test's duration and
+  restores the original dispatch on teardown — see FR-016. The production
+  factory exposes no public `register_provider` API; its dispatch is a
+  closed set edited only when adding a real provider under
+  `src/code_analyzer/llm/providers/`. The `EchoProvider` is never
+  importable as a runtime provider in production deployments.
 - **Error-message format for missing extra.** The "provider not installed"
   error follows the convention: *"Provider 'anthropic' is configured (via
   `[llm].provider`) but the `anthropic` Python package is not installed.
@@ -594,11 +663,10 @@ maintaining team and downstream AI agents that will plan and implement
 this feature. Pure user-value framing without these specifics would lose
 the contract that prevents scope creep and architectural drift.
 
-When `/speckit.clarify` runs, the most useful question to surface — if any
-— is whether the `EchoProvider` test should be registered through a
-test-only path (preferred) or through a configurable extension point in
-the production factory (heavier, more flexible). If no other ambiguity is
-found, that question is the one worth asking.
+The `/speckit.clarify` workflow ran on 2026-05-08 (see Clarifications
+section). The `EchoProvider` registration path was decided in favor of
+the test-only fixture approach (Option A). The decision is encoded in
+US2's acceptance scenarios, FR-016, and the EchoProvider assumption.
 
 When `/speckit.plan` runs, the Constitution Check section MUST verify
 conformance with Principle II (Backend Abstraction Discipline) and
