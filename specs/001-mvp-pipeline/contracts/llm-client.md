@@ -1,5 +1,7 @@
 # Contract: `LLMClient` (Anthropic adapter)
 
+> **Superseded for Feature 002 onward** by [`specs/002-llm-provider-abstraction/contracts/llm-provider.md`](../../002-llm-provider-abstraction/contracts/llm-provider.md) and [`contracts/llm-client-facade.md`](../../002-llm-provider-abstraction/contracts/llm-client-facade.md). The pre-refactor contract recorded below remains the authoritative description of behavior at the 001-mvp-pipeline acceptance gate; the post-refactor world (provider-neutral `LLMProvider` Protocol + `AnthropicProvider` concrete implementation + `LLMClient` thin façade) is documented in the Feature 002 contracts.
+
 **Module**: `src/code_analyzer/llm/client.py` | **Plan**: [../plan.md](../plan.md)
 **Constitutional Principle**: VIII (Single Integration Points)
 

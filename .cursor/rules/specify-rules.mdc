@@ -6,35 +6,52 @@ alwaysApply: true
 For additional context about technologies to be used, project structure,
 shell commands, and other important information, read the current plan:
 
-- Plan: `specs/001-mvp-pipeline/plan.md`
-- Spec: `specs/001-mvp-pipeline/spec.md`
-- Constitution: `.specify/memory/constitution.md`
-- Research (Phase 0): `specs/001-mvp-pipeline/research.md`
-- Data model (Phase 1): `specs/001-mvp-pipeline/data-model.md`
-- Contracts (Phase 1): `specs/001-mvp-pipeline/contracts/`
-- Quickstart (Phase 1): `specs/001-mvp-pipeline/quickstart.md`
+- Plan: `specs/002-llm-provider-abstraction/plan.md`
+- Spec: `specs/002-llm-provider-abstraction/spec.md`
+- Constitution: `.specify/memory/constitution.md` (v1.1.0, last amended 2026-05-08)
+- Research (Phase 0): `specs/002-llm-provider-abstraction/research.md`
+- Data model (Phase 1): `specs/002-llm-provider-abstraction/data-model.md`
+- Contracts (Phase 1): `specs/002-llm-provider-abstraction/contracts/`
+- Quickstart (Phase 1): `specs/002-llm-provider-abstraction/quickstart.md`
+- Planning input (reference): `specs/002-llm-provider-abstraction/plan-prompt.md`
+- Prior feature (still authoritative for everything outside the LLM boundary):
+  `specs/001-mvp-pipeline/{plan.md,spec.md,research.md,data-model.md,contracts/,quickstart.md}`
 - Implementation reference: `code-analyzer-build-prompt.md`
 
-**Active feature**: `001-mvp-pipeline` (branch `001-mvp-pipeline`).
+**Active feature**: `002-llm-provider-abstraction` (branch `002-llm-provider-abstraction`).
+This feature is a behavior-preserving refactor of the LLM integration boundary
+into a Protocol + factory shape. All architectural invariants from 001 are
+preserved.
 
 **Tech stack** (single Python CLI project, `src/`-layout):
 Python 3.11+, `uv`, `typer` + `rich`, `structlog`, `pydantic` v2 + `pydantic-settings`,
-`anthropic` SDK (Claude Sonnet 4.5, `temperature=0`), `neo4j` driver, `networkx`,
-`pytest` + `respx`. External tools: jQAssistant 2.9.1 at `~/tools/jqassistant`,
-Maven, Git, Neo4j 5.x.
+`anthropic` SDK (now installed via `[anthropic]` extras — `pip install '.[anthropic]'`),
+`neo4j` driver, `networkx`, `pytest` + `respx`, `httpx`,
+`typing.Protocol` (PEP 544) with `@runtime_checkable` for the `LLMProvider` boundary.
+External tools (unchanged): jQAssistant 2.9.1 at `~/tools/jqassistant`, Maven, Git,
+Neo4j 5.x.
 
 **Architectural invariants** (Constitution Hard Gates I–IV):
 1. Layered storage — graph carries only structural data + reference hashes; never
-   embeds source / spec / summary / Markdown content.
+ embeds source / spec / summary / Markdown content. (Unaffected by 002.)
 2. Backend abstraction — all graph access via `GraphStore` Protocol; both
-   `Neo4jGraphStore` and `JsonGraphStore` are first-class.
+ `Neo4jGraphStore` and `JsonGraphStore` are first-class. **Feature 002 extends
+ this discipline to LLM**: all LLM access via `LLMProvider` Protocol;
+ `AnthropicProvider` is the first concrete implementation; `build_llm_provider`
+ is the single dispatch point.
 3. Grounded specs with confidence — every `MethodSpec` field is `GradedField[T]`
-   with HIGH/MEDIUM/LOW; audit phase samples (default 10%) and uses 90/80
-   thresholds.
+ with HIGH/MEDIUM/LOW; audit phase samples (default 10%) and uses 90/80
+ thresholds. (Unaffected by 002.)
 4. Content addressing — `spec_hash = SHA-256(method_source_bytes)`; recursive
-   summary hashing; idempotent stores; zero LLM calls on unchanged inputs.
+ summary hashing; idempotent stores; zero LLM calls on unchanged inputs.
+ (Unaffected by 002 — explicit "no impact" in `plan.md` Constitution Check.)
 
-**Strong principles**: V Reproducibility, VI Cost observability, VII Static
-analysis only (no target-code execution), VIII Single integration points, IX
-Incremental verifiable progress (30–90 min sub-tasks), X Error transparency.
+**Strong principles**: V Reproducibility (temperature pinned 0.0 at `[llm]` top
+level — does NOT move into `[llm.anthropic]`), VI Cost observability, VII Static
+analysis only (no target-code execution), VIII Single integration points (load-
+bearing for 002 — the AST gate in `tests/unit/test_imports.py` is extended with
+the `anthropic` boundary rule), IX Incremental verifiable progress (10 phases
+each ending with the test suite green), X Error transparency (3 new error paths:
+unknown provider name, missing extra at startup, both-form config conflict
+warning — all loud, named, actionable).
 <!-- SPECKIT END -->
