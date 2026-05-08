@@ -1,6 +1,66 @@
 <!--
 SYNC IMPACT REPORT
 ==================
+Version change:        1.0.0 → 1.1.0
+Bump rationale:        MINOR — Principle VIII (Single Integration Points)
+                       wording materially expanded to formalize the Protocol +
+                       factory pattern for swappable integrations (LLM
+                       providers, graph backends), mirroring the discipline
+                       Principle II already establishes for graph backends.
+                       The principle's intent (single integration boundary,
+                       no scattered SDK imports throughout pipeline code) is
+                       unchanged; the expanded guidance is non-breaking for
+                       prior plans.
+Ratification date:     2026-04-30 (preserved)
+Last amended date:     2026-05-08
+
+Modified principles (1):
+  VIII. Single Integration Points
+        - Reframed to distinguish single-implementation integrations (one
+          dedicated module) from pluggable integrations (Protocol + factory).
+        - Replaced "LLM providers via the LLMClient class — one module owns
+          this" with the new LLMProvider Protocol + build_llm_provider(config)
+          factory pattern.
+        - Added a bullet for graph backends (GraphStore Protocol +
+          build_graph_store(config, backend)), cross-referencing Principle II.
+        - Strengthened the negative-rules paragraph: forbids importing
+          provider-specific SDKs (anthropic, openai, httpx for gateway calls,
+          etc.) outside their designated provider module; forbids isinstance
+          checks on concrete provider/backend types.
+        - Updated the Verification paragraph to name the factory function as
+          the only module that imports concrete implementation classes; added
+          httpx (for gateway calls) to the SDK violation list; named
+          tests/unit/test_imports.py as the CI-time enforcement mechanism
+          (currently enforces GraphStore; extended in Feature 002 to also
+          enforce that anthropic is imported only by AnthropicProvider).
+
+Added principles:      None
+Removed principles:    None
+Added sections:        None
+Removed sections:      None
+
+Templates requiring updates:
+  ✅ .specify/templates/plan-template.md
+        Constitution Check section already references the constitution
+        dynamically; no edit required. Plans for Feature 002 onward SHOULD
+        reference the updated Principle VIII when documenting their LLM-
+        provider-related design decisions.
+  ✅ .specify/templates/spec-template.md
+        Generic structure unaffected by this amendment; no edit required.
+  ✅ .specify/templates/tasks-template.md
+        Generic structure unaffected; no edit required. Per-feature task
+        generation MUST include verification tasks aligning with applicable
+        Hard Gates and the updated Principle VIII (e.g., extending
+        tests/unit/test_imports.py when introducing a new vendor SDK).
+  ✅ .cursor/rules/specify-rules.mdc
+        References the active plan; no edit required.
+  N/A README.md — file does not exist at repository root.
+  N/A docs/quickstart.md — file does not exist.
+
+Follow-up TODOs:       None.
+
+PRIOR RATIFICATION REPORT (preserved for history)
+==================================================
 Version change:        TEMPLATE (placeholders) → 1.0.0
 Bump rationale:        Initial ratification. Replaces unfilled template with
                        concrete principles. Per semver policy: a first concrete
@@ -28,26 +88,6 @@ Added sections:
   - Governance (amendment procedure, versioning policy, compliance review)
 
 Removed sections:      None
-
-Templates requiring updates:
-  ✅ .specify/templates/plan-template.md
-        Constitution Check section already references the constitution
-        dynamically; no edit required. Plans for this project MUST enumerate
-        the four Hard Gates (I, II, III, IV) and demonstrate conformance.
-  ✅ .specify/templates/spec-template.md
-        Generic structure already accommodates grounded-spec confidence
-        scoring, audit thresholds, and cost guardrails as success criteria.
-        No edit required; future feature specs SHOULD reference relevant
-        principles in their requirements/success criteria.
-  ✅ .specify/templates/tasks-template.md
-        Generic structure accommodates audit, parity (multi-backend), and
-        observability tasks. No edit required; per-feature task generation
-        MUST include verification tasks for applicable hard gates.
-  ✅ .cursor/rules/specify-rules.mdc
-        References the current plan; no edit required.
-  N/A README.md — file does not exist at repository root.
-  N/A docs/quickstart.md — file does not exist.
-
 Follow-up TODOs:       None.
 -->
 
@@ -324,28 +364,53 @@ explicit constitution amendment.
 
 ### VIII. Single Integration Points
 
-The analyzer integrates with external tools through single, well-defined points:
+The analyzer integrates with external tools through single, well-defined
+points. For tools with a single concrete implementation, the integration point
+is a dedicated module that owns all access to that tool. For tools with
+multiple swappable implementations (graph backends, LLM providers), the
+integration point is a Protocol with concrete implementations selected via a
+factory function — the same discipline Principle II establishes for the
+`GraphStore` boundary, applied uniformly across pluggable integrations.
 
 - **jQAssistant** via subprocess invocation and Cypher queries — one scanner
   module owns this.
-- **LLM providers** via the `LLMClient` class — one module owns this.
 - **Maven** via `mvn` invocations — one module owns this.
-- **Neo4j** via `Neo4jGraphStore` — one module owns this.
+- **LLM providers** via the `LLMProvider` Protocol — concrete implementations
+  (`AnthropicProvider`, `FidelityGatewayProvider`, etc.) are produced by
+  `build_llm_provider(config)` based on `config.llm.provider`. The factory is
+  the only module that imports concrete provider classes.
+- **Graph backends** (Neo4j, JGF) via the `GraphStore` Protocol — concrete
+  implementations produced by `build_graph_store(config, backend)`. (See
+  Principle II.)
 
 Pipeline code MUST NOT reach around these integration points to use the
-underlying tool directly.
+underlying tool directly. Pipeline code MUST NOT import provider-specific
+SDKs (`anthropic`, `openai`, `httpx` for gateway calls, etc.) outside the
+corresponding provider implementation module. Pipeline code MUST NOT
+`isinstance`-check the concrete provider or backend type.
 
 This principle is what makes the analyzer maintainable as dependencies evolve.
 When jQAssistant updates its CLI, only the scanner module needs changes. When
-you switch LLM providers, only `LLMClient` changes. When Maven semantics shift,
-only the maven module changes. Scattered direct usage of these tools throughout
-the codebase makes upgrades painful and obscures the integration contract.
+you add a new LLM provider, only the new provider module and the factory's
+dispatch entry change — no caller, no other provider, and no cross-cutting
+concern is touched. When Maven semantics shift, only the maven module changes.
+Scattered direct usage of these tools throughout the codebase makes upgrades
+painful and obscures the integration contract.
 
 **Classification: Strong principle.**
 
-**Verification.** Code review at each step. Imports of provider SDKs,
-jQAssistant directly, `neo4j-driver` outside `Neo4jGraphStore`, or subprocess
-calls to `mvn` outside their designated modules are violations.
+**Verification.** Code review at each step. Imports of provider SDKs
+(`anthropic`, `openai`, `httpx` for gateway calls, etc.), jQAssistant
+directly, `neo4j-driver` outside `Neo4jGraphStore`, or subprocess calls to
+`mvn` outside their designated modules are violations. For each pluggable
+integration, the factory function is the only module permitted to import the
+concrete implementation classes. The `tests/unit/test_imports.py` AST gate is
+the CI-time enforcement mechanism: it currently enforces the `GraphStore`
+boundary (no `JsonGraphStore` or `Neo4jGraphStore` imports outside `graph/`)
+and is extended in Feature 002 to also enforce that `import anthropic` (or
+`from anthropic import …`) appears in exactly one source file —
+`AnthropicProvider`. Each new provider added in subsequent features extends
+this gate with its own vendor-SDK rule.
 
 ### IX. Incremental Verifiable Progress
 
@@ -478,4 +543,4 @@ brownfield governance, MyBatis coverage, source-code egress restrictions for
 deployment within Fidelity, etc.), this constitution is amended through the
 procedure above rather than by accumulating exceptions.
 
-**Version**: 1.0.0 | **Ratified**: 2026-04-30 | **Last Amended**: 2026-04-30
+**Version**: 1.1.0 | **Ratified**: 2026-04-30 | **Last Amended**: 2026-05-08
