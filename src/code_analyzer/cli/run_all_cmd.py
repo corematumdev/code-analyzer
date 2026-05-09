@@ -259,7 +259,7 @@ def run_all(
             very_verbose=very_verbose,
         )
 
-    if audit_exit == 3:
+    if audit_exit == 3 and not force:
         typer.echo(
             "\nPipeline aborted: audit FAILED.  Synthesize was skipped.",
             err=True,
@@ -273,6 +273,11 @@ def run_all(
             err=True,
         )
         raise typer.Exit(code=3)
+    if audit_exit == 3 and force:
+        typer.echo(
+            "\nAudit FAILED but --force given — proceeding to synthesize.",
+            err=True,
+        )
 
     # -------------------------------------------------------------------------
     # Stage 3 — Synthesize
