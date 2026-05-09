@@ -1,185 +1,304 @@
 # Tasks Explained — Feature 002, Phase 1: Setup (Shared Infrastructure)
 
-This document explains each Phase 1 task in plain language, covering what it
-does, why it matters, and how it fits the larger Feature 002 (LLM Provider
-Abstraction) refactor.
+**Feature**: 002 — LLM Provider Abstraction  
+**Phase**: 1 — Setup (Shared Infrastructure)  
+**Purpose**: Establish a verified, clean starting point before any code is
+refactored — correct branch, clean working tree, captured baselines, and a
+complete inventory of legacy config read sites.
+
+> **Convention**: A task section is added to this document only when that
+> task's execution is complete. Pending tasks have no entry here; consult
+> `specs/002-llm-provider-abstraction/tasks.md` for the full task list.
 
 ---
 
-## T001 — Confirm the Branch is Correct and the Tree is Clean
+## T001 — Confirm Working Branch and Clean Working Tree ✅
 
-### The problem it solves
+**Completed**: 2026-05-09  
+**Status in tasks.md**: `[X]`
 
-Feature 002 makes structural changes to `src/code_analyzer/llm/`: it
-extracts `AnthropicProvider`, introduces a new `LLMProvider` Protocol,
-adds a factory, and slims `LLMClient` into a façade.  If these changes
-accidentally land on the wrong branch (e.g., directly on `main` or on the
-`001-mvp-pipeline` branch), they could corrupt the MVP's release history.
+---
 
-This task is a two-minute safety check that costs nothing if everything is
-correct and prevents a hard-to-undo mistake if something is wrong.
+### 1. What This Task Is and Why It Exists
 
-### What T001 does
+Feature 002 is a structural refactor of `src/code_analyzer/llm/`. It touches
+files that already exist and are tested by 980 passing tests. If the work
+accidentally lands on the wrong branch (e.g., `main` or `001-mvp-pipeline`),
+undoing it requires a forced history rewrite. That is expensive and risky.
 
-1. **Branch check** — `git branch --show-current` confirms the active branch
-   is `002-llm-provider-abstraction`.  If it isn't, stop immediately and
-   switch to (or create) the correct branch before touching any code.
+T001 is a two-minute safety check: confirm the correct branch is active,
+confirm the working tree is clean (no uncommitted changes from prior work
+mixed into the first Feature 002 commit), then formally open Phase 2.
 
-2. **Cleanliness check** — `git status` verifies there are no untracked or
-   modified files.  A dirty tree is a risk: if uncommitted changes belong to
-   Feature 001 or to a previous verification run, they must be committed or
-   stashed before Feature 002 work begins, so there is no ambiguity later
-   about what commit introduced a given change.
+The pre-refactor baselines (T002, T003) and the legacy-config read-site
+inventory (T004) are retrospective measurements of the *pre-refactor* state.
+They are only valid if taken before any Phase 2 code change lands. T001 is
+the gate that guarantees that.
 
-3. **Remediation if dirty** — T001 does not just check; it also remedies.
-   If the tree is dirty, the instruction is to commit or stash before
-   proceeding.  In this run, three files were dirty from the pre-implementation
-   pipeline verification run:
+---
 
-   | File | What changed |
-   |---|---|
-   | `multimodule-fixture/pom.xml` | Lombok version bumped to 1.18.46 |
-   | `multimodule-fixture/domain/pom.xml` | Lombok annotation-processor fix for Java 17 |
-   | `src/code_analyzer/cli/run_all_cmd.py` | `--force` flag bug fix in `run-all` |
+### 2. Step-by-Step Execution
 
-   These were committed in two focused commits before Feature 002 work opened.
-
-### Why this matters for Feature 002 specifically
-
-Feature 002 is a refactor — it changes files that already exist (`client.py`,
-`config.py`, `test_imports.py`, `pyproject.toml`, `conftest.py`).  The risk
-of a refactor is regression: a change that looks correct locally but silently
-breaks behavior.  The test-suite baseline (T003) and pipeline output baseline
-(T002) are the regression guards, but those baselines are only trustworthy if
-they are captured from a clean, known starting state.  T001 is the gate that
-establishes that known state.
-
-### Relationship to other Phase 1 tasks
-
-```
-T001 (clean branch)
-  └─→  T002 (pipeline output baseline — needs a clean checkout)
-  └─→  T003 (test-suite count baseline — must be the pre-refactor number)
-  └─→  T004 (legacy config read-site inventory — searches the pre-refactor source)
-```
-
-T002, T003, and T004 are all retrospective measurements of the pre-refactor
-state.  They are only meaningful if they are captured *before* any Phase 2
-code changes land.  T001 is the starting gun.
-
-### How to tell T001 is done
+#### Step 1 — Check the active branch
 
 ```bash
-git branch --show-current    # prints: 002-llm-provider-abstraction
-git status                   # prints: nothing to commit, working tree clean
+git branch --show-current
 ```
 
-Both conditions must be true simultaneously.
+**Result**: `002-llm-provider-abstraction` ✅
+
+This is the correct feature branch. Work can proceed.
+
+#### Step 2 — Check working-tree cleanliness
+
+```bash
+git status
+```
+
+**Result**: Three files were modified — the working tree was *not* clean:
+
+```
+modified:   multimodule-fixture/domain/pom.xml
+modified:   multimodule-fixture/pom.xml
+modified:   src/code_analyzer/cli/run_all_cmd.py
+```
+
+These files were changed during the pre-implementation pipeline verification
+run that happened immediately before Feature 002 work was opened. They needed
+to be committed before Phase 2 begins (see Step 3).
+
+#### Step 3 — Remediate: commit the dirty files
+
+Per T001: *"If dirty, stash or commit before proceeding."*
+
+The three files represented two distinct, completed bug fixes. They were
+committed in two focused commits — one per logical change — so the git
+history remains clean and reviewable:
+
+**Commit 1** — `288f449`
+
+```
+fix(fixture): fix Lombok annotation processing for Java 17
+```
+
+Files: `multimodule-fixture/pom.xml`, `multimodule-fixture/domain/pom.xml`
+
+**Commit 2** — `0becff0`
+
+```
+fix(run-all): --force flag now correctly bypasses the audit gate
+```
+
+File: `src/code_analyzer/cli/run_all_cmd.py`
+
+#### Step 4 — Re-confirm cleanliness
+
+```bash
+git status
+# → nothing to commit, working tree clean ✅
+```
+
+T001 complete.
 
 ---
 
-## T002 — Capture the Pre-Refactor Pipeline Baseline (pending)
+### 3. Files Modified — What Changed and Why
 
-### The problem it solves
+#### 3a. `multimodule-fixture/pom.xml`
 
-Feature 002's strongest acceptance test (SC-003) is "byte-identical pipeline
-output": after the refactor, running `scan → enrich → synthesize` against the
-`multimodule-fixture/` project must produce the same Markdown and spec files
-as the pre-refactor run, modulo timestamps and run IDs.
+**What**: Bumped Lombok version from `1.18.32` to `1.18.46` in the root POM's
+`<dependencyManagement>` section.
 
-You can only make this comparison if you have saved the pre-refactor output
-before touching the code.  T002 captures that snapshot now.
+**Why**: The older Lombok version (1.18.32) crashes with a
+`java.lang.ExceptionInInitializerError: com.sun.tools.javac.code.TypeTag :: UNKNOWN`
+error on Homebrew OpenJDK 17.0.19+. This is a known Lombok compatibility
+issue with specific JDK 17 point releases. Version 1.18.46 is the latest
+stable release and contains the fix for this internal API change.
 
-### What T002 does
+**Business impact**: Without this fix, `mvn clean compile` fails for the
+`domain` module, which means `multimodule-fixture/` never produces `.class`
+files. The scan stage (`jQAssistant`) reads `.class` files to build the
+structural graph. A broken fixture means every pipeline test and verification
+run produces an empty or partial graph — the entire Feature 002 baseline
+(T002) would be invalid.
 
-1. Runs the full pipeline — `scan → enrich → synthesize` — against
-   `multimodule-fixture/` using the existing `config.toml`.
-2. Saves the output documents (`output/docs/`, `output/specs/`,
-   `output/summaries/`) into
-   `tests/integration/_baselines/pre_refactor_2026-05-08/`.
-3. Records the git SHA and a timestamp in a `MANIFEST.txt` file so the
-   baseline is traceable to an exact code state.
+**Before** (`multimodule-fixture/pom.xml` lines 33–35):
+```xml
+<groupId>org.projectlombok</groupId>
+<artifactId>lombok</artifactId>
+<version>1.18.32</version>
+```
 
-This directory is gitignored (it contains LLM-generated content which is
-large and non-deterministic) but is preserved on disk for the duration of
-the Feature 002 development cycle.
-
-### Why it requires a real LLM call
-
-The byte-identity test compares actual LLM-generated Markdown content.
-Synthetic or mocked output would not catch a regression in how the
-provider's response is parsed, serialized, or stored.  This is the one
-place in Feature 002 where a real Anthropic API call is intentional and
-required as a baseline measurement.
-
----
-
-## T003 — Capture the Pre-Refactor Test-Suite Baseline (pending)
-
-### The problem it solves
-
-Feature 002's spec says "all 980 pre-existing tests must continue to pass
-after the refactor" (SC-001).  But "980" is only meaningful if you capture
-the exact count from the pre-refactor run.  If there were actually 982 tests
-or 977 tests at the time Phase 2 begins, using the wrong number in CI
-assertions would produce false positives or false negatives.
-
-T003 pins the ground truth.
-
-### What T003 does
-
-1. Runs `pytest --collect-only -q` and saves the collected test count to
-   `tests/integration/_baselines/pre_refactor_2026-05-08/test_count.txt`.
-2. Runs `pytest -q` and records the exit code as a sanity check (ensuring
-   all pre-existing tests are green before any Feature 002 code is touched).
-
-The recorded count is then used throughout Phase 2 (and Phase 3) as the
-baseline assertion: every checkpoint must show "all N pre-existing tests
-still pass."
+**After**:
+```xml
+<groupId>org.projectlombok</groupId>
+<artifactId>lombok</artifactId>
+<version>1.18.46</version>
+```
 
 ---
 
-## T004 — Inventory Legacy Config Read Sites (pending)
+#### 3b. `multimodule-fixture/domain/pom.xml`
 
-### The problem it solves
+**What**: Added an explicit `maven-compiler-plugin` configuration block
+scoped only to the `domain` module, with:
+- `<annotationProcessorPaths>` pointing at Lombok 1.18.46
+- `<fork>true</fork>` to run the compiler in a separate JVM process
+- Eleven `--add-exports` JVM flags for the forked compiler process
 
-Before the Feature 002 refactor, some pipeline code reads LLM configuration
-directly from `config.llm.model`, `config.llm.max_tokens`, and
-`config.llm.api_key_env`.  After the refactor, these fields move into a
-per-provider sub-table (`config.llm.anthropic.model`, etc.).
+**Why**: Maven's compiler plugin (3.x) does not reliably trigger Lombok's
+annotation processor when Lombok is listed only as a `provided`-scope
+dependency. The annotation processor path must be declared explicitly via
+`<annotationProcessorPaths>`. Without it, Lombok's `@Builder`, `@Data`, and
+`@AllArgsConstructor` annotations are not processed, and the generated
+methods (`Greeting.builder()`, `Greeting.build()`, `Greeting.setMessage()`,
+etc.) are never produced. The `web` module's `GreetingController` then fails
+to compile because it calls those missing methods.
 
-If any read site is missed during the migration, it will silently read
-`None` (or a Pydantic default) instead of the configured value.  This is
-the kind of subtle regression that does not crash the program but produces
-wrong behavior — exactly the kind the Phase 1 inventory is designed to
-prevent.
+The `--add-exports` flags give the forked compiler process access to
+`com.sun.tools.javac.*` internal packages that Lombok needs reflectively on
+Java 17. Without them the compiler exits with the `TypeTag::UNKNOWN` crash.
 
-### What T004 does
+**Why scoped to `domain` only**: The `web` module does NOT use Lombok.
+Applying `annotationProcessorPaths` at the root POM level would instruct
+Maven to run Lombok's processor against Spring annotations in `web/`, causing
+Lombok to crash on Spring-specific annotation types it does not understand.
+Scoping the configuration to `domain/pom.xml` keeps Lombok isolated to the
+one module that actually needs it.
 
-1. Runs `rg -n 'config\.llm\.(model|max_tokens|api_key_env)' src/` to find
-   every source location that reads these three legacy fields.
-2. Records each match in a worksheet at
-   `specs/002-llm-provider-abstraction/_r3_audit.md`, with columns for:
-   - File and line number
-   - The exact read expression
-   - The post-refactor canonical replacement
-     (`config.llm.anthropic.<field>`)
-3. This worksheet becomes the concrete checklist for T030 (the migration
-   task in Phase 2F), ensuring no site is missed.
+**Relevant section added to `multimodule-fixture/domain/pom.xml`**:
+```xml
+<build>
+  <plugins>
+    <plugin>
+      <groupId>org.apache.maven.plugins</groupId>
+      <artifactId>maven-compiler-plugin</artifactId>
+      <configuration>
+        <annotationProcessorPaths>
+          <path>
+            <groupId>org.projectlombok</groupId>
+            <artifactId>lombok</artifactId>
+            <version>1.18.46</version>
+          </path>
+        </annotationProcessorPaths>
+        <fork>true</fork>
+        <compilerArgs>
+          <arg>-J--add-exports=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED</arg>
+          <arg>-J--add-exports=jdk.compiler/com.sun.tools.javac.code=ALL-UNNAMED</arg>
+          <!-- ... 9 more --add-exports flags ... -->
+        </compilerArgs>
+      </configuration>
+    </plugin>
+  </plugins>
+</build>
+```
 
-### Risk this mitigates
+**Verification**: After this change, `mvn clean compile` from
+`multimodule-fixture/` exits `BUILD SUCCESS` for all three modules (`domain`,
+`web`, root). Running `javap -p target/classes/com/example/domain/Greeting.class`
+now shows all 13 Lombok-generated methods plus the `Greeting$GreetingBuilder`
+inner class.
 
-Risk R3 ("scattered config read sites") was identified during Feature 002
-planning as a medium-severity risk: the refactor touches `config.py` and
-moves the field locations, but the callers are spread across the codebase
-(`cost_tracker.py`, CLI commands with dry-run output, etc.).  T004 turns
-an open-ended "grep and hope" into a pre-computed checklist with explicit
-ownership per row.
+---
+
+#### 3c. `src/code_analyzer/cli/run_all_cmd.py`
+
+**What**: Fixed the `--force` flag not bypassing the audit gate in the
+`run-all` command.
+
+**Why**: The `run-all` command chains `scan → enrich (with embedded audit) → synthesize`.
+After enrichment, the embedded audit classifies the LLM output quality as
+PASS, WARN, or FAILED. When the audit classifies as FAILED, the original code
+*always* aborted before synthesize — even when the user had explicitly passed
+`--force` to override the gate.
+
+This meant: a user who saw an audit FAILED result, inspected it, decided it
+was acceptable, and re-ran with `--force` would still get the same abort.
+`--force` was silently ignored.
+
+**Root cause**: The guard condition in `run_all_cmd.py` read:
+```python
+if audit_exit == 3:          # ← no check of `force` variable
+    raise typer.Exit(code=3)
+```
+
+**Fix**: Added `and not force` to the condition, and added a second `if`
+branch that prints an explicit override message when force is active:
+
+```python
+if audit_exit == 3 and not force:      # ← respects the flag
+    typer.echo(
+        "\nPipeline aborted: audit FAILED.  Synthesize was skipped.",
+        err=True,
+    )
+    raise typer.Exit(code=3)
+
+if audit_exit == 3 and force:          # ← new: explicit override notice
+    typer.echo(
+        "\nAudit FAILED but --force given — proceeding to synthesize.",
+        err=True,
+    )
+```
+
+**Business logic**: `--force` is an intentional operator override. The audit
+gate exists to protect output quality, but an operator who has reviewed the
+audit report and decided to proceed despite a FAILED classification should
+be able to do so with one explicit flag. Silently ignoring `--force` defeats
+the purpose of the flag and forces the operator to work around the issue
+(e.g., by running `synthesize` directly), losing the pipeline orchestration
+benefits of `run-all`.
+
+**Design principle preserved**: The fix does not lower the default quality
+bar — it only unlocks the override path when the operator explicitly requests
+it. The audit result is still printed in full regardless of whether `--force`
+is set; the only change is whether that result causes an early exit.
+
+---
+
+### 4. Design Decisions Made at T001
+
+#### Decision 1: Two commits, not one
+
+The three dirty files represented two logically separate fixes. Bundling them
+into one commit would make the history harder to read (`git log --oneline`)
+and harder to cherry-pick or revert in isolation. Two commits — one for the
+Java fixture, one for the Python CLI — keep each fix independently traceable.
+
+#### Decision 2: Commit rather than stash
+
+These were completed, verified fixes — not speculative changes. Stashing
+completed work risks losing it or forgetting to pop the stash after a long
+implementation session. Committed fixes are permanent and visible to any
+reviewer who pulls the branch.
+
+#### Decision 3: Use `fix(…)` commit prefix, not `feat(002):…`
+
+The Lombok fix and the `run-all` fix are correctness fixes to existing code.
+They are not Feature 002 implementation changes. Using the `fix(…)` prefix
+(not `feat(002):`) makes this distinction clear in `git log`. A reviewer
+scanning commit messages for Feature 002 changes will correctly skip these
+commits and focus on the `feat(002):…` commits that follow.
+
+---
+
+### 5. Checkpoint Confirmation
+
+```
+Branch : 002-llm-provider-abstraction  ✅
+Tree   : nothing to commit, working tree clean  ✅
+```
+
+Phase 1 is open. The next tasks are:
+
+| Task | What it does |
+|---|---|
+| T002 | Capture pre-refactor pipeline output baseline (scan → enrich → synthesize) |
+| T003 | Capture pre-refactor test-suite count (pytest --collect-only) |
+| T004 | Inventory legacy `config.llm.{model,max_tokens,api_key_env}` read sites |
+
+Their sections will be added to this document when each is complete.
 
 ---
 
 _Document last updated: 2026-05-09_  
-_Covers: Feature 002 Phase 1 tasks (T001–T004)_  
-_Note: File named `TASKS_EXPLAINED_002_PHASE_1.md`; the user's original
- request said "PHASE_6" but this file documents Phase 1 tasks, consistent
- with `IMPLEMENTATION_JOURNAL_002_PHASE_1.md`._
+_Feature 002 · Phase 1 · Only completed tasks are documented here_
