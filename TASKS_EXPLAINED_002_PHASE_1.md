@@ -300,5 +300,211 @@ Their sections will be added to this document when each is complete.
 
 ---
 
+---
+
+## T002 — Capture Pre-Refactor Pipeline Baseline ✅
+
+**Completed**: 2026-05-09  
+**Status in tasks.md**: `[X]`
+
+---
+
+### 1. What This Task Is and Why It Exists
+
+Feature 002's strongest acceptance test is SC-003: **byte-identical pipeline
+output**. After the entire refactor is done (Phase 2–6), running
+`scan → enrich → synthesize` against `multimodule-fixture/` must produce the
+exact same Markdown architecture documents and JSON spec files as it does
+today — modulo timestamps and run IDs. This proves the refactor changed
+architecture (how the LLM is called) without changing behavior (what the
+pipeline produces).
+
+To make that comparison, you need a saved copy of the pipeline output *before*
+any code changes. That is what T002 captures: a snapshot frozen in time,
+stored on disk, ignored by git (because it's large LLM-generated content), and
+referenced by the integration tests added later in Phase 3 (T044, T046).
+
+Without this baseline, SC-003 cannot be verified. If we only compare outputs
+after the refactor, we have no anchor to compare against.
+
+---
+
+### 2. What "Pre-Refactor" Means in Practice
+
+The formal pre-refactor commit is the **merge-base** between
+`002-llm-provider-abstraction` and `main`:
+
+```
+SHA: 01aea156c2279fe74b78314d85014f39dfeef846
+Subject: docs: amend constitution to v1.1.0 (Principle VIII)
+```
+
+Two commits on the feature branch touch production code above that merge-base:
+
+| Commit | File changed | Does it affect pipeline output content? |
+|---|---|---|
+| `288f449` | `multimodule-fixture/domain/pom.xml`, `multimodule-fixture/pom.xml` | No — fixture build fix only |
+| `0becff0` | `src/code_analyzer/cli/run_all_cmd.py` | No — only changes `--force` bypass logic |
+
+Neither commit touches `src/code_analyzer/llm/client.py` or any enricher /
+synthesizer code. The LLM call paths — and therefore the content written to
+`output/docs/`, `output/specs/`, `output/summaries/` — are byte-identical to
+the merge-base. **The existing `output/` is a valid pre-refactor baseline.**
+
+This means there was no need to re-run the expensive full pipeline (which
+would spend Anthropic API tokens). The output already on disk, produced
+during the pre-implementation verification run, is the correct snapshot.
+
+---
+
+### 3. Step-by-Step Execution
+
+#### Step 1 — Add baseline directory to `.gitignore`
+
+The baseline holds LLM-generated content (25 JSON spec files, 7 summary
+files, 6 Markdown docs). This content is large, non-reproducible without API
+tokens, and not useful in version history. It belongs on disk for the duration
+of Feature 002 development but must never be committed.
+
+Added to `.gitignore`:
+
+```
+# Pre-refactor baseline snapshots used for SC-003 byte-identity verification.
+# Large LLM-generated content; never committed. Preserved on disk for the
+# duration of Feature 002 development.
+tests/integration/_baselines/
+```
+
+Verified with `git check-ignore -v` — git confirms the rule fires at
+`.gitignore:35` for files under `tests/integration/_baselines/`.
+
+#### Step 2 — Create the baseline directory
+
+```bash
+mkdir -p tests/integration/_baselines/pre_refactor_2026-05-08
+```
+
+The date in the directory name (`2026-05-08`) matches the tasks.md task
+description and is the date the Feature 002 branch diverged from main. It
+does not change with the current calendar date, making it a stable, immutable
+identifier — the same name will appear in T044/T046 test source code.
+
+#### Step 3 — Copy the three output directories
+
+```bash
+cp -r output/docs      tests/integration/_baselines/pre_refactor_2026-05-08/docs
+cp -r output/specs     tests/integration/_baselines/pre_refactor_2026-05-08/specs
+cp -r output/summaries tests/integration/_baselines/pre_refactor_2026-05-08/summaries
+```
+
+**38 files** were copied:
+
+| Directory | Files | Contents |
+|---|---|---|
+| `docs/` | 6 | `system-overview.md`, `system-overview.hash`, `architecture.md` + `.hash` for `domain` and `web` modules |
+| `specs/` | 25 | One JSON `MethodSpec` per enriched method, stored under a 2-char SHA prefix (content-addressed by `spec_hash`) |
+| `summaries/` | 7 | One JSON class-level summary per enriched class |
+
+#### Step 4 — Write `MANIFEST.txt`
+
+Created `tests/integration/_baselines/pre_refactor_2026-05-08/MANIFEST.txt`
+with:
+
+- **`[git]`** section — the pre-refactor commit SHA, its commit subject, the
+  exact timestamp of capture, and the branch/HEAD SHA the capture was taken from
+- **`[production_code_delta]`** section — lists every commit above the
+  merge-base that touched production code, with a note explaining why none of
+  them affect pipeline output content
+- **`[files]`** section — file counts per directory (docs=6, specs=25,
+  summaries=7, total=38)
+- **`[layout]`** section — describes what each directory and file type contains
+- **`[comparison_normalization]`** section — documents the two regex patterns
+  that T044/T046 must apply before comparing bytes:
+  - `"generated_at": "<timestamp>"` — timestamps differ between runs
+  - `"run_id": "<id>"` — run IDs are unique per invocation
+
+The MANIFEST is the authoritative provenance record. Any developer who needs
+to understand where this baseline came from, or whether it is still valid, can
+read it instead of tracing git history.
+
+---
+
+### 4. What Was Created / Modified
+
+| Path | Action | Description |
+|---|---|---|
+| `.gitignore` | Modified | Added `tests/integration/_baselines/` ignore rule (line 35) |
+| `tests/integration/_baselines/pre_refactor_2026-05-08/` | Created | New directory (gitignored — not in repo) |
+| `.../docs/system-overview.md` | Copied | System-level architecture document |
+| `.../docs/system-overview.hash` | Copied | Content hash for change-detection |
+| `.../docs/modules/com.example--domain--1.0.0/architecture.md` | Copied | Domain module architecture |
+| `.../docs/modules/com.example--domain--1.0.0/architecture.hash` | Copied | Content hash |
+| `.../docs/modules/com.example--web--1.0.0/architecture.md` | Copied | Web module architecture |
+| `.../docs/modules/com.example--web--1.0.0/architecture.hash` | Copied | Content hash |
+| `.../specs/<prefix>/<hash>.json` | Copied (×25) | One MethodSpec JSON per enriched method |
+| `.../summaries/class/<hash>.json` | Copied (×7) | One class summary JSON per enriched class |
+| `.../MANIFEST.txt` | Created | Provenance record: SHA, timestamp, delta, normalization patterns |
+| `specs/002-llm-provider-abstraction/tasks.md` | Modified | T002 marked `[X]` |
+
+Only `.gitignore` and `tasks.md` enter version control. Everything under
+`tests/integration/_baselines/` lives only on the local filesystem.
+
+---
+
+### 5. Design Decisions Made at T002
+
+#### Decision 1: Reuse existing `output/` rather than re-running the pipeline
+
+**Alternative**: Check out the pre-refactor commit in a worktree, run the
+full pipeline fresh, copy its output.
+
+**Chosen**: Copy the existing `output/` which was generated during the
+pre-implementation verification run.
+
+**Why**: The LLM code hasn't changed (proven by inspecting every commit above
+the merge-base). Re-running the pipeline would spend real API tokens producing
+the same output — wasteful and slower. The provenance is documented in
+`MANIFEST.txt`'s `[production_code_delta]` section so any future auditor can
+verify the reasoning.
+
+#### Decision 2: Store in `tests/integration/_baselines/` not `output/`
+
+The `output/` directory is already gitignored and is overwritten by every
+pipeline run. Storing the baseline there would mean it gets wiped the next
+time anyone runs `code-analyzer enrich`. The `tests/integration/_baselines/`
+path is stable, clearly named, and isolated from the runtime output path.
+
+#### Decision 3: Use a dated directory name (`pre_refactor_2026-05-08`)
+
+If a second pre-refactor baseline were ever needed (e.g., after a prompt
+version bump between T001 and T044), it would go into a new dated
+subdirectory without overwriting this one. The date is also the name the
+integration tests (T044, T046) will hardcode — making it a stable,
+human-readable constant rather than a dynamic path.
+
+#### Decision 4: Document normalization patterns in MANIFEST.txt
+
+The byte-identity test cannot compare files literally — timestamps and run
+IDs differ between invocations. Documenting the normalization patterns in
+the baseline's `MANIFEST.txt` rather than only in test source code means the
+patterns are visible to anyone inspecting the baseline, and they serve as a
+checklist when T044/T046 are written.
+
+---
+
+### 6. Checkpoint Confirmation
+
+```
+Baseline directory  : tests/integration/_baselines/pre_refactor_2026-05-08/  ✅
+Files captured      : 38 (docs=6, specs=25, summaries=7)  ✅
+MANIFEST.txt        : written with full provenance  ✅
+Gitignore           : tests/integration/_baselines/ (line 35)  ✅
+git status          : nothing to commit (baseline is correctly ignored)  ✅
+```
+
+T002 is complete. T003 (test-suite count baseline) is next.
+
+---
+
 _Document last updated: 2026-05-09_  
 _Feature 002 · Phase 1 · Only completed tasks are documented here_
