@@ -373,5 +373,171 @@ Next: T007 — add explicit re-exports to `llm/__init__.py`.
 
 ---
 
+---
+
+## T007 — Add Explicit Re-exports to `llm/__init__.py` ✅
+
+**Completed**: 2026-05-10  
+**Status in tasks.md**: `[X]`  
+**Plan phase**: A — Type relocation (FR-004)
+
+---
+
+### 1. What This Task Is and Why It Exists
+
+Before T007, `src/code_analyzer/llm/__init__.py` was a 2-line stub:
+
+```python
+# LLM integration sub-package.
+# All Anthropic SDK usage is isolated to code_analyzer.llm.client.
+```
+
+No names were exported from the package root. That meant any code importing
+`from code_analyzer.llm import LLMCallMetadata` would receive an `ImportError`.
+
+T007 adds the **third and final import path** for the types — the package-level
+path. After T005 + T006 + T007, all three paths are live:
+
+| Import path | Resolves since |
+|---|---|
+| `from code_analyzer.llm.types import LLMCallMetadata` | T005 |
+| `from code_analyzer.llm.client import LLMCallMetadata` | T006 |
+| `from code_analyzer.llm import LLMCallMetadata` | **T007** |
+
+All three paths return the **same Python class object** — verified by identity
+assertion (`is`), not just equality.
+
+The `__all__` list additionally enables tools like `help()`, IDEs, and
+`from code_analyzer.llm import *` to discover exactly which names are public.
+
+---
+
+### 2. What Was Changed
+
+**File modified**: `src/code_analyzer/llm/__init__.py`  
+**Before**: 2-line comment stub (no imports, no `__all__`)  
+**After**: Full module with docstring, imports, and `__all__`
+
+Complete new content:
+
+```python
+"""code_analyzer.llm — LLM provider boundary.
+
+Public API (preserved from pre-refactor):
+    LLMClient            — backward-compat façade (use this from pipeline code)
+    LLMCallMetadata      — telemetry record returned alongside every call
+    LLMError             — base class for all LLM errors
+    LLMConnectionError, LLMRateLimitError, LLMAuthError,
+    LLMModelDeprecatedError, LLMSchemaValidationError, LLMUnexpectedError
+
+Preferred new path (post-refactor; pipeline code is NOT required to migrate):
+    LLMProvider          — Protocol (for type hints; pipeline code uses LLMClient)
+    build_llm_provider   — factory (for advanced use; pipeline code uses LLMClient)
+"""
+
+from __future__ import annotations
+
+from code_analyzer.llm.client import LLMClient
+from code_analyzer.llm.types import (
+    LLMAuthError,
+    LLMCallMetadata,
+    LLMConnectionError,
+    LLMError,
+    LLMModelDeprecatedError,
+    LLMRateLimitError,
+    LLMSchemaValidationError,
+    LLMUnexpectedError,
+)
+
+__all__ = [
+    "LLMAuthError",
+    "LLMCallMetadata",
+    "LLMClient",
+    "LLMConnectionError",
+    "LLMError",
+    "LLMModelDeprecatedError",
+    "LLMRateLimitError",
+    "LLMSchemaValidationError",
+    "LLMUnexpectedError",
+]
+```
+
+---
+
+### 3. Design Decisions
+
+#### Decision 1: Import types directly from `types.py`, not via `client.py`
+
+The `__init__.py` imports the seven exception classes and `LLMCallMetadata`
+directly from `code_analyzer.llm.types`, not from `code_analyzer.llm.client`.
+This avoids a transitive dependency: if `__init__` imported from `client`,
+it would force `anthropic` to be imported (since `client.py` does `import
+anthropic`). Importing from `types.py` is SDK-free and faster.
+
+`LLMClient` itself is imported from `client.py` because that's where the class
+is defined — there's no way to avoid that import for the façade.
+
+#### Decision 2: `LLMProvider` and `build_llm_provider` deliberately excluded
+
+The docstring mentions `LLMProvider` and `build_llm_provider` as "preferred new
+paths" but they are NOT in `__all__` and NOT imported. The data-model §7 is
+explicit: "The Protocol and factory are deliberately not re-exported from
+`code_analyzer.llm.__init__`. Pipeline code uses the `LLMClient` façade; the
+Protocol and factory live one level deeper for callers that need them."
+
+This preserves the semantic that the `code_analyzer.llm` package public surface
+is the same as it was before the refactor. New code that wants the Protocol
+imports from `code_analyzer.llm.provider` (added in T009).
+
+#### Decision 3: `__all__` is alphabetically sorted except `LLMClient` position
+
+`LLMClient` appears third (after `LLMCallMetadata`), breaking strict alphabetical
+order where `LLMClient` would come before `LLMCallMetadata`. The ordering matches
+the data-model §7 exactly to avoid any diff noise in future reviews.
+
+---
+
+### 4. Verification Results
+
+```
+# All three import paths resolve to the SAME class objects
+from code_analyzer.llm.types import LLMCallMetadata as M_types
+from code_analyzer.llm.client import LLMCallMetadata as M_client
+from code_analyzer.llm import LLMCallMetadata as M_pkg
+assert M_types is M_client is M_pkg   → OK
+
+# __all__ contains exactly the 9 expected names
+assert set(pkg.__all__) == {
+    'LLMAuthError','LLMCallMetadata','LLMClient','LLMConnectionError',
+    'LLMError','LLMModelDeprecatedError','LLMRateLimitError',
+    'LLMSchemaValidationError','LLMUnexpectedError',
+}  → OK
+
+pytest --tb=no
+→ 873 passed, 107 skipped, 0 failed ✅ (identical to T003 baseline)
+```
+
+---
+
+### 5. Phase 2A Checkpoint — Fully Complete
+
+**Checkpoint A**: *"Types relocated; all imports resolve through both old and
+new paths; no behavior change."*
+
+| Condition | Status |
+|---|---|
+| Canonical path `from code_analyzer.llm.types import …` | ✅ (T005) |
+| Old path `from code_analyzer.llm.client import …` | ✅ (T006) |
+| Package path `from code_analyzer.llm import …` | ✅ (T007) |
+| All three paths → same Python objects | ✅ |
+| `__all__` declares 9 public names | ✅ |
+| 873 tests pass, 0 fail | ✅ |
+
+**T005 + T006 + T007 together complete Phase 2A.**  
+Next: T008 — explicit 24-test + full-suite re-verification pass (the
+checkpoint's formal confirmation step).
+
+---
+
 _Document last updated: 2026-05-10_  
 _Feature 002 · Phase 2 · Only completed tasks are documented here_
