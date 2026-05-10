@@ -8,6 +8,36 @@ This guide walks the three-step recipe end-to-end: **(1) implement**, **(2) regi
 
 ---
 
+## Running the live-LLM tests
+
+Several integration tests under `tests/integration/` require a real Anthropic API call and are gated behind the `CODE_ANALYZER_LIVE_LLM` environment variable so they are **always skipped** in normal CI runs.
+
+The tests affected are:
+- `test_pipeline_byte_identity.py::test_pipeline_output_bytes_match_baseline` (T044)
+- `test_pipeline_byte_identity.py::test_legacy_config_runs_unchanged` (T046)
+- `test_log_event_shape_parity.py::test_post_refactor_log_event_fields_match` (T047)
+
+To run them:
+
+```bash
+# 1. Export your API key
+export ANTHROPIC_API_KEY=sk-ant-...
+
+# 2. Set the gate flag
+export CODE_ANALYZER_LIVE_LLM=1
+
+# 3. Run the live tests
+pytest tests/integration/test_pipeline_byte_identity.py -v
+
+# 4. (Optional) Copy logs to the baseline dir for T047
+cp -r output/logs/ tests/integration/_baselines/feature_002_run/logs/
+pytest tests/integration/test_log_event_shape_parity.py -v
+```
+
+The `--live-llm` pytest flag (for `pytest.mark.live_llm` tests) and the `CODE_ANALYZER_LIVE_LLM` environment variable serve the same gate purpose but are distinct conventions. Use `CODE_ANALYZER_LIVE_LLM=1` for the pipeline byte-identity tests.
+
+---
+
 ## Configuration today (canonical post-refactor form)
 
 ```toml

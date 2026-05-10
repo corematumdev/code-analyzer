@@ -1,4 +1,18 @@
-"""Shared pytest fixtures and configuration."""
+"""Shared pytest fixtures and configuration.
+
+Gate env vars
+-------------
+``CODE_ANALYZER_LIVE_LLM``
+    Set to ``1`` to run integration tests that make real Anthropic API calls
+    (T044, T046, T047 in Feature 002).  These tests are always skipped unless
+    this variable is set.  Requires ``ANTHROPIC_API_KEY`` to also be set.
+    See ``specs/002-llm-provider-abstraction/quickstart.md``
+    §"Running the live-LLM tests" for full instructions.
+
+``NEO4J_PASSWORD``
+    Set to run Neo4j integration tests.  Tests marked with
+    ``@pytest.mark.requires_neo4j`` auto-skip when this is unset.
+"""
 
 from __future__ import annotations
 

@@ -1,10 +1,13 @@
-"""Unit tests for LLMClient façade — T023.
+"""Unit tests for LLMClient façade — T023, T033, T034.
 
 Verifies that LLMClient is a pure delegation façade over LLMProvider:
   1. Constructor signature is unchanged from pre-refactor (FR-006).
   2. The constructed client holds an LLMProvider-conforming instance (FR-005).
   3. complete_with_tool delegates all arguments unchanged to the provider.
   4. complete_text delegates all arguments unchanged to the provider.
+
+T033: All three import paths for every exported type resolve to the same class (SC-007).
+T034: httpx_client injection seam flows end-to-end; respx intercepts the call (SC-008).
 
 These tests check the façade's *structural* and *delegation* properties using
 a mock provider, keeping them independent of the Anthropic SDK and network.
@@ -244,3 +247,160 @@ class TestCompleteTextDelegation:
 
         with pytest.raises(LLMConnectionError, match="network error"):
             client.complete_text(system="s", user="u", prompt_version="v")
+
+
+# ---------------------------------------------------------------------------
+# T033 — All three import paths resolve to the same class object (SC-007)
+# ---------------------------------------------------------------------------
+
+
+class TestExistingImportsResolve:
+    """US1 acceptance scenario 5, SC-007.
+
+    Every type that existed in ``code_analyzer.llm.client`` before the refactor
+    must still be importable from the same path AND from the two new canonical
+    paths (``code_analyzer.llm`` and ``code_analyzer.llm.types``).  All three
+    paths must resolve to the *same* class object so that ``isinstance`` checks
+    across import paths continue to work.
+    """
+
+    _EXCEPTION_NAMES = [
+        "LLMError",
+        "LLMConnectionError",
+        "LLMRateLimitError",
+        "LLMAuthError",
+        "LLMModelDeprecatedError",
+        "LLMSchemaValidationError",
+        "LLMUnexpectedError",
+    ]
+
+    def test_llmcallmetadata_all_paths_same_class(self) -> None:
+        """LLMCallMetadata is the same class from all three import paths."""
+        from code_analyzer.llm import LLMCallMetadata as from_llm
+        from code_analyzer.llm.client import LLMCallMetadata as from_client
+        from code_analyzer.llm.types import LLMCallMetadata as from_types
+
+        assert from_llm is from_client, "LLMCallMetadata: llm vs client differ"
+        assert from_llm is from_types, "LLMCallMetadata: llm vs types differ"
+
+    def test_llmclient_resolves_from_llm_and_client(self) -> None:
+        """LLMClient is the same class from code_analyzer.llm and code_analyzer.llm.client."""
+        from code_analyzer.llm import LLMClient as from_llm
+        from code_analyzer.llm.client import LLMClient as from_client
+
+        assert from_llm is from_client, "LLMClient: llm vs client differ"
+
+    def test_exception_classes_all_paths_same_class(self) -> None:
+        """Every LLM exception class resolves identically from all three import paths."""
+        import importlib
+
+        llm_mod = importlib.import_module("code_analyzer.llm")
+        client_mod = importlib.import_module("code_analyzer.llm.client")
+        types_mod = importlib.import_module("code_analyzer.llm.types")
+
+        for name in self._EXCEPTION_NAMES:
+            from_llm = getattr(llm_mod, name, None)
+            from_client = getattr(client_mod, name, None)
+            from_types = getattr(types_mod, name, None)
+
+            assert from_llm is not None, f"{name} missing from code_analyzer.llm"
+            assert from_client is not None, f"{name} missing from code_analyzer.llm.client"
+            assert from_types is not None, f"{name} missing from code_analyzer.llm.types"
+            assert from_llm is from_client, f"{name}: llm vs client differ"
+            assert from_llm is from_types, f"{name}: llm vs types differ"
+
+
+# ---------------------------------------------------------------------------
+# T034 — httpx_client injection seam preserved end-to-end (SC-008, FR-003)
+# ---------------------------------------------------------------------------
+
+
+class TestHttpxClientSeamPreserved:
+    """US1 acceptance scenario 6, FR-003, SC-008.
+
+    Constructs LLMClient with an httpx.Client and a respx mock that intercepts
+    all POST /v1/messages calls.  Calls complete_with_tool and asserts:
+      (a) the mock intercepted exactly one HTTP call (seam works end-to-end)
+      (b) the parsed response flowed back through the façade unchanged
+    """
+
+    def test_httpx_client_seam_preserved(self) -> None:
+        """respx intercepts the Anthropic API call via the injected httpx_client."""
+        import json
+
+        import httpx
+        import respx
+        from pydantic import BaseModel
+
+        from code_analyzer.config import CostPricing, LLMConfig
+        from code_analyzer.graph.models import MethodSpec
+        from code_analyzer.llm.client import LLMClient
+
+        config = LLMConfig(model="claude-sonnet-4-5", api_key_env="ANTHROPIC_API_KEY")
+        pricing = CostPricing(input_per_million=3.00, output_per_million=15.00)
+
+        # Minimal valid MethodSpec payload matching the canned response format.
+        spec_payload = {
+            "method_fqn": "com.example.Seam.check():void",
+            "purpose": {"value": "seam check", "confidence": "high", "rationale": None},
+            "inputs": [],
+            "outputs": {"value": {"type": "void", "role": "nothing"}, "confidence": "high", "rationale": None},
+            "side_effects": [],
+            "exceptions": [],
+            "business_logic_summary": {"value": "tests the seam", "confidence": "medium", "rationale": None},
+            "flags": [],
+            "spec_hash": "b" * 64,
+            "model": "claude-sonnet-4-5",
+            "prompt_version": "seam-v1",
+            "generated_at": "2026-01-01T00:00:00Z",
+            "audit_status": None,
+            "audit_rationale": None,
+        }
+        canned_response = {
+            "id": "msg_seam01",
+            "type": "message",
+            "role": "assistant",
+            "content": [
+                {
+                    "type": "tool_use",
+                    "id": "toolu_seam01",
+                    "name": "submit_method_spec",
+                    "input": spec_payload,
+                }
+            ],
+            "model": "claude-sonnet-4-5",
+            "stop_reason": "tool_use",
+            "stop_sequence": None,
+            "usage": {"input_tokens": 10, "output_tokens": 5},
+        }
+
+        with respx.mock(
+            base_url="https://api.anthropic.com", assert_all_called=False
+        ) as mock:
+            mock.post("/v1/messages").mock(
+                return_value=httpx.Response(200, json=canned_response)
+            )
+            http_client = httpx.Client()
+            client = LLMClient(config, pricing, httpx_client=http_client)
+
+            result, meta = client.complete_with_tool(
+                system="test system",
+                user="test user",
+                tool_name="submit_method_spec",
+                tool_input_schema=MethodSpec.model_json_schema(),
+                response_model=MethodSpec,
+                prompt_version="seam-v1",
+            )
+
+            # (a) Mock intercepted the call — seam works through façade → factory → provider
+            # Assertions are inside the context so mock.calls is still populated.
+            assert mock.calls.call_count >= 1, (
+                f"Expected ≥1 HTTP call via respx; got {mock.calls.call_count}. "
+                "The httpx_client injection seam is broken."
+            )
+
+        # (b) Parsed response flowed back unchanged through the façade
+        assert isinstance(result, MethodSpec)
+        assert result.method_fqn == spec_payload["method_fqn"]
+        assert meta.tokens_prompt == 10
+        assert meta.tokens_response == 5

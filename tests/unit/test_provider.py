@@ -1,4 +1,4 @@
-"""Unit tests for LLMProvider Protocol — T010.
+"""Unit tests for LLMProvider Protocol — T010, T032.
 
 Covers contracts/llm-provider.md "Unit tests for the Protocol" obligations:
   - LLMProvider is importable from code_analyzer.llm.provider.
@@ -7,8 +7,7 @@ Covers contracts/llm-provider.md "Unit tests for the Protocol" obligations:
   - @runtime_checkable: isinstance returns False for a non-conforming class.
   - Protocol surface carries no SDK-specific types (no anthropic, openai, httpx).
 
-Full conformance tests for AnthropicProvider and EchoProvider come later
-in T026 and T046 respectively.
+T032: Hard Gate II conformance — AnthropicProvider satisfies LLMProvider at runtime.
 """
 
 from __future__ import annotations
@@ -148,4 +147,54 @@ class TestLLMProviderSurface:
 
         assert not hasattr(mod, "LLMClient"), (
             "LLMClient was unexpectedly found in provider.py's namespace"
+        )
+
+
+# ---------------------------------------------------------------------------
+# T032 — AnthropicProvider satisfies LLMProvider at runtime (Hard Gate II)
+# ---------------------------------------------------------------------------
+
+
+class TestAnthropicProviderConformance:
+    """Hard Gate II: isinstance(AnthropicProvider(...), LLMProvider) is True.
+
+    Verifies that the concrete Anthropic implementation fully satisfies the
+    LLMProvider Protocol boundary at runtime, without making any API calls.
+    An httpx.Client() is injected so the SDK accepts a placeholder key.
+    """
+
+    def test_anthropic_provider_satisfies_protocol(self) -> None:
+        """AnthropicProvider satisfies isinstance(provider, LLMProvider).
+
+        No API call is made; the provider is merely constructed and the
+        runtime Protocol check is performed (US1 acceptance scenario, FR-002).
+        """
+        import httpx
+
+        from code_analyzer.config import AnthropicSettings, CostPricing
+        from code_analyzer.llm.provider import LLMProvider
+        from code_analyzer.llm.providers.anthropic import AnthropicProvider
+
+        provider = AnthropicProvider(
+            settings=AnthropicSettings(),
+            cost_pricing=CostPricing(input_per_million=3.00, output_per_million=15.00),
+            # httpx_client forces the SDK into test mode with a placeholder key
+            # so no ANTHROPIC_API_KEY env var is needed for this test.
+            httpx_client=httpx.Client(),
+        )
+
+        assert isinstance(provider, LLMProvider), (
+            "AnthropicProvider does not satisfy the LLMProvider Protocol. "
+            "The class must have both complete_with_tool and complete_text methods."
+        )
+
+    def test_anthropic_provider_has_both_protocol_methods(self) -> None:
+        """AnthropicProvider exposes both required Protocol method names."""
+        from code_analyzer.llm.providers.anthropic import AnthropicProvider
+
+        assert hasattr(AnthropicProvider, "complete_with_tool"), (
+            "AnthropicProvider is missing complete_with_tool"
+        )
+        assert hasattr(AnthropicProvider, "complete_text"), (
+            "AnthropicProvider is missing complete_text"
         )
