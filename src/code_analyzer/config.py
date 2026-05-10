@@ -30,6 +30,20 @@ from pydantic_settings import (
 # ---------------------------------------------------------------------------
 
 
+class AnthropicSettings(BaseModel):
+    """Provider-specific settings for AnthropicProvider.
+
+    Lives under ``[llm.anthropic]`` in config.toml.  Pre-refactor configs that
+    place these fields at the top level under ``[llm]`` are migrated by
+    ``LLMConfig``'s ``model_validator`` (FR-015, T026).
+    """
+
+    model: str = "claude-sonnet-4-5"
+    max_tokens: int = 4096
+    # Name of the env var that holds the Anthropic API key (not the key itself).
+    api_key_env: str = "ANTHROPIC_API_KEY"
+
+
 class LLMConfig(BaseModel):
     """Anthropic LLM settings."""
 
