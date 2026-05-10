@@ -1581,5 +1581,84 @@ pytest --tb=no
 
 ---
 
+---
+
+## T015 — Phase 2C Verification Gate: SDK Boundary + 24 Tests ✅
+
+**Completed**: 2026-05-10  
+**Status in tasks.md**: `[X]`  
+**Plan phase**: C — `AnthropicProvider` extraction — checkpoint gate
+
+---
+
+### 1. What This Task Is
+
+T015 is a **verification-only task** — no source files modified. It formally
+confirms Checkpoint C by running two prescribed checks.
+
+---
+
+### 2. What Was Verified
+
+#### Check 1 — Zero Anthropic SDK references in `client.py`
+
+```
+grep -n '^import anthropic\|^from anthropic' src/code_analyzer/llm/client.py
+→ NONE — SDK not imported directly ✅
+```
+
+A broad `grep '\banthropic\b'` finds two occurrences, both non-violations:
+
+| Line | Content | Verdict |
+|---|---|---|
+| 12 | Docstring mention: `(``from code_analyzer.llm.providers.anthropic import AnthropicProvider``)` | Excluded (docstring) |
+| 35 | `from code_analyzer.llm.providers.anthropic import AnthropicProvider` | Non-violation — this imports from **our own module** (`code_analyzer.llm.providers.anthropic`), not the Anthropic SDK (`anthropic`) |
+
+The critical gate: `import anthropic` and `from anthropic import …` appear **zero times**. Constitution Principle VIII is satisfied for `client.py`.
+
+#### Check 2 — 24 pre-existing LLM client tests pass
+
+```
+pytest tests/unit/test_llm_client.py -q
+→ 24 passed ✅
+```
+
+These tests exercise `complete_with_tool` (happy path, retry, schema error,
+rate limit, auth, cost) and `complete_text` through the full
+`LLMClient → AnthropicProvider → anthropic SDK (respx-mocked)` chain.
+Every path is byte-equivalent to the pre-refactor direct path.
+
+#### Full suite
+
+```
+pytest --tb=no
+→ 883 passed, 107 skipped, 0 failed ✅
+```
+
+---
+
+### 3. Checkpoint C — Formally PASSED ✅
+
+**Checkpoint C**: *"AnthropicProvider exists and contains all the
+Anthropic-specific logic; LLMClient still owns the call paths but does not
+import the SDK directly."*
+
+| Condition | Task | Status |
+|---|---|---|
+| `AnthropicProvider` class created in `providers/anthropic.py` | T011 | ✅ |
+| `_call_api`, `_extract_tool_block`, `_extract_text` in `AnthropicProvider` | T012 | ✅ |
+| `complete_with_tool`, `complete_text` + all free helpers in `AnthropicProvider` | T013 | ✅ |
+| `AnthropicProvider.__init__` wired; `LLMClient` rewritten as façade | T014 | ✅ |
+| Zero `import anthropic` in `client.py` | **T015** | ✅ |
+| 24 tests pass through `LLMClient → AnthropicProvider` chain | **T015** | ✅ |
+| 883 tests pass, 0 fail | **T015** | ✅ |
+
+**SC-001 partial**: T015 is the second formal SC-001 check (first was T008). PASS.
+
+**Phase 2C is complete.** Phase 2D begins with T016: create the factory
+(`llm/factory.py`) with `build_llm_provider`.
+
+---
+
 _Document last updated: 2026-05-10_  
 _Feature 002 · Phase 2 · Only completed tasks are documented here_
