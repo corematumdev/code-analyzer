@@ -40,10 +40,10 @@ and at runtime once T025 lands.
 
 **T030 checklist** (tick each off as the migration is applied):
 
-- [ ] A1 — `run_all_cmd.py:192` updated
-- [ ] A2 — `synthesize_cmd.py:123` updated
-- [ ] A3 — `enrich_cmd.py:162` updated
-- [ ] A4 — `audit_cmd.py:153` updated
+- [X] A1 — `run_all_cmd.py:192` updated
+- [X] A2 — `synthesize_cmd.py:123` updated
+- [X] A3 — `enrich_cmd.py:162` updated
+- [X] A4 — `audit_cmd.py:153` updated
 
 After each update, re-run `pytest -q` to confirm no regression before proceeding
 to the next file.

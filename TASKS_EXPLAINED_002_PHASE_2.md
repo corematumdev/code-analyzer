@@ -2864,5 +2864,132 @@ pytest --tb=no  →  903 passed, 107 skipped, 0 failed  ✅
 
 ---
 
+---
+
+## T029 — Verify `build_llm_provider` reads from new schema (verification-only)
+
+**Plan phase**: 2F (Config schema refactor) | **Status**: ✅ Complete (no-op)
+
+### 1. What This Task Verified
+
+T029 required updating `build_llm_provider` in `factory.py` so it reads:
+- `settings=config.llm.anthropic` (an `AnthropicSettings` instance)
+- `cost_pricing=config.cost.pricing_for(config.llm.anthropic.model)`
+
+Rather than the old flat form `settings=config.llm` that was used during the T016 skeleton.
+
+### 2. Why It Was Already Done
+
+When T020 rewrote `LLMClient` to use the factory, and T025 restructured `LLMConfig` to add the nested `anthropic` sub-model, the factory's `AnthropicProvider` construction call was updated in the same pass to consume the new schema. Reading `factory.py` at T029 time confirmed the correct form was already in place:
+
+```python
+return AnthropicProvider(
+    settings=config.llm.anthropic,                            # ← AnthropicSettings
+    cost_pricing=config.cost.pricing_for(config.llm.anthropic.model),  # ← nested path
+    httpx_client=httpx_client,
+)
+```
+
+No file edits were needed. T029 became a verification gate rather than an implementation task — a normal outcome when tasks have strong dependency ordering and early tasks implement ahead of schedule.
+
+---
+
+## T030 — R3 Read-Site Audit: migrate all `config.llm.model` reads to `config.llm.anthropic.model`
+
+**Plan phase**: 2F (Config schema refactor) | **Status**: ✅ Complete
+
+### 1. Why This Task Exists
+
+T025 removed the flat `model` field from `LLMConfig`. Any code that still accessed `config.llm.model` would raise `AttributeError` at runtime once `LLMConfig.model` was gone. T030 executes the pre-planned read-site audit captured in `specs/002-llm-provider-abstraction/_r3_audit.md` to eliminate every remaining such access in the codebase.
+
+### 2. The Read-Site Audit
+
+The audit identified four categories of read-site (A–D):
+
+| Type | Description | T030 action |
+|---|---|---|
+| **A** | `config.llm.model` in CLI commands (pricing lookup) | **Update** → `config.llm.anthropic.model` |
+| **B** | `LLMClient(config=config.llm, ...)` constructor pass | **No change** — façade preserves signature |
+| **C** | `self._config.*` inside original `LLMClient` body | **Handled** by T012–T014 (move to `AnthropicProvider`) |
+| **D** | Docstrings referencing legacy field path | **Handled** by T012–T014 |
+
+**T030 only touched Type A — 4 sites, 1 file each.**
+
+### 3. The 4 Changed Sites
+
+Each CLI command follows the same pattern: it loads the config, then calls `pricing_for(config.llm.model)` to look up per-model cost pricing before constructing an `LLMClient`. All four received an identical one-line change:
+
+| Row | File | Before | After |
+|---|---|---|---|
+| A1 | `src/code_analyzer/cli/run_all_cmd.py` | `config.cost.pricing_for(config.llm.model)` | `config.cost.pricing_for(config.llm.anthropic.model)` |
+| A2 | `src/code_analyzer/cli/synthesize_cmd.py` | `config.cost.pricing_for(config.llm.model)` | `config.cost.pricing_for(config.llm.anthropic.model)` |
+| A3 | `src/code_analyzer/cli/enrich_cmd.py` | `config.cost.pricing_for(config.llm.model)` | `config.cost.pricing_for(config.llm.anthropic.model)` |
+| A4 | `src/code_analyzer/cli/audit_cmd.py` | `config.cost.pricing_for(config.llm.model)` | `config.cost.pricing_for(config.llm.anthropic.model)` |
+
+The `pricing_for(model_name: str)` function signature is unchanged — only the argument expression changed.
+
+### 4. Why Type B Sites Were Left Alone
+
+All four CLI commands also call `LLMClient(config=config.llm, cost_pricing=pricing)`. These pass the entire `LLMConfig` object as the `config` parameter. The `LLMClient` façade's public constructor signature — `(config: LLMConfig, cost_pricing: CostPricing, httpx_client: httpx.Client | None = None)` — is preserved unchanged from Feature 001 (FR-006, FR-013). No call-site edits were needed.
+
+### 5. Why `reporting/` Had No Sites
+
+The cost tracker and cost-reporting CLI command read model names from structured log events *after the fact* (parsing `*.log.jsonl`), not from the live config object. Zero files under `src/code_analyzer/reporting/` needed T030 edits.
+
+### 6. Post-Migration Verification
+
+After applying the 4 fixes, a grep confirmed zero residual `config.llm.model` reads in `src/`:
+
+```
+# Search result: zero matches
+rg -n 'config\.llm\.(model|max_tokens|api_key_env)' src/
+```
+
+---
+
+## T031 — Full test suite confirms Checkpoint F (zero regressions)
+
+**Plan phase**: 2F (Config schema refactor) | **Status**: ✅ Complete
+
+### 1. What This Verified
+
+T031 is the Checkpoint F acceptance gate: after all Phase 2F tasks (T024–T030) are complete, run the full test suite and confirm zero failures. This proves:
+
+- The LLM config schema migration (T024–T026) is backward-compatible.
+- The factory correctly constructs `AnthropicProvider` with the new schema (T029).
+- Every CLI command correctly reads the model name from the new nested path (T030).
+- The façade, provider, factory, and config layers are internally consistent.
+
+### 2. Result
+
+```
+pytest --tb=no
+→ 903 passed, 107 skipped, 0 failed  ✅
+```
+
+The 107 skipped tests are Neo4j integration tests that require a running Neo4j instance (expected; unchanged from baseline).
+
+### 3. Checkpoint F Summary
+
+The Phase 2F refactor is complete. The full Feature 002 Phase 2 implementation now encompasses:
+
+| Sub-phase | Tasks | What was done |
+|---|---|---|
+| 2A | T005–T007 | Type relocation — `LLMCallMetadata`, exception hierarchy to `llm/types.py` |
+| 2B | T008–T010 | `LLMProvider` Protocol definition and import boundary tests |
+| 2C | T011–T015 | `AnthropicProvider` extraction — skeleton → method migration → `__init__` body |
+| 2D | T016–T019 | `build_llm_provider` factory — implementation, tests (unknown, missing SDK, lazy import) |
+| 2E | T020–T023 | `LLMClient` façade — wired to factory via `SimpleNamespace` adapter; facade tests |
+| 2F | T024–T031 | Config schema — `AnthropicSettings`, `LLMConfig` restructure, `_migrate_legacy_fields`, R3 audit |
+
+**Architectural state at Checkpoint F:**
+- `LLMClient` is a pure façade — holds `_provider: LLMProvider`, delegates all calls.
+- `AnthropicProvider` owns all Anthropic SDK interaction — the only file with `import anthropic`.
+- `build_llm_provider(config)` is the sole factory — dispatches by `config.llm.provider`, lazy-imports SDKs.
+- `LLMConfig` has a nested `[llm.anthropic]` sub-model; legacy flat configs auto-migrate at load time.
+- All 4 CLI commands read `config.llm.anthropic.model` for pricing — zero legacy read-sites remain.
+
+---
+
 _Document last updated: 2026-05-10_  
 _Feature 002 · Plan phases A–F · Only completed tasks are documented here_

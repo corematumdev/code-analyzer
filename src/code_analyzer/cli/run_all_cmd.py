@@ -189,7 +189,7 @@ def run_all(
     )
 
     config = load_config(config_path)
-    pricing = config.cost.pricing_for(config.llm.model)
+    pricing = config.cost.pricing_for(config.llm.anthropic.model)
     cost_tracker = CostTracker(max_cost_usd=max_cost)
 
     # -------------------------------------------------------------------------
