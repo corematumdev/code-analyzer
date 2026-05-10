@@ -17,13 +17,16 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+import structlog
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic_settings import (
     BaseSettings,
     PydanticBaseSettingsSource,
     SettingsConfigDict,
     TomlConfigSettingsSource,
 )
+
+from code_analyzer.logging_events import EVENT_CONFIG_LLM_LEGACY_FIELD_CONFLICT
 
 # ---------------------------------------------------------------------------
 # Sub-models (plain BaseModel — composed into AppConfig)
@@ -64,6 +67,67 @@ class LLMConfig(BaseModel):
     # Constitution Principle V: temperature MUST be 0.0 for reproducibility.
     temperature: float = 0.0
     anthropic: AnthropicSettings = Field(default_factory=AnthropicSettings)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _migrate_legacy_fields(cls, data: Any) -> Any:
+        """Migrate pre-refactor flat LLM fields into the ``[llm.anthropic]`` sub-table.
+
+        Handles all rows of the FR-015 migration table (see contracts/config-schema.md):
+
+        * L1 / L2: no legacy keys present — pass-through, no action.
+        * L3: legacy keys present, ``[llm.anthropic]`` absent — hoist into sub-table.
+        * L4: legacy keys present, ``[llm.anthropic]`` present, same key — sub-table
+              wins; emit structured-log warning.
+        * L5: legacy keys present, ``[llm.anthropic]`` present, different keys —
+              merge non-conflicting legacy keys into sub-table.
+        * L6: legacy keys present, ``provider`` is non-Anthropic, no matching
+              sub-table — raise ``ValueError`` (fail loudly per Principle X).
+        * L7: legacy keys present, non-Anthropic provider, but the ``[llm.anthropic]``
+              sub-table IS present — hoist legacy into ``anthropic`` sub-table
+              (harmless; the non-Anthropic provider's sub-table is untouched).
+        """
+        if not isinstance(data, dict):
+            return data
+
+        legacy_keys = {"model", "max_tokens", "api_key_env"}
+        legacy_present = {k: data[k] for k in legacy_keys if k in data}
+        if not legacy_present:
+            return data  # L1 / L2: canonical-only or neither-set; nothing to do.
+
+        sub = data.get("anthropic")
+        provider = data.get("provider", "anthropic")
+
+        if provider != "anthropic" and not isinstance(sub, dict):
+            # L6: non-Anthropic provider + no Anthropic sub-table — can't migrate.
+            raise ValueError(
+                f"Provider {provider!r} is configured, but legacy top-level "
+                f"fields {sorted(legacy_present)} are present at [llm].* — "
+                f"these only migrate to [llm.anthropic]. Configure {provider!r} "
+                f"under [llm.{provider}] instead."
+            )
+
+        # L3 / L4 / L5 / L7: merge legacy keys into the Anthropic sub-table.
+        merged_sub: dict[str, Any] = dict(sub) if isinstance(sub, dict) else {}
+        conflicts: list[str] = []
+        for k, v in legacy_present.items():
+            if k in merged_sub:
+                conflicts.append(k)  # sub-table value wins; don't overwrite.
+            else:
+                merged_sub[k] = v
+
+        if conflicts:
+            structlog.get_logger(__name__).warning(
+                EVENT_CONFIG_LLM_LEGACY_FIELD_CONFLICT,
+                fields=conflicts,
+                resolution="sub_table_value_wins",
+            )
+
+        out = dict(data)
+        out["anthropic"] = merged_sub
+        for k in legacy_present:
+            out.pop(k, None)
+        return out
 
 
 class Neo4jConfig(BaseModel):

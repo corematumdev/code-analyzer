@@ -46,10 +46,6 @@ from code_analyzer.logging_events import (
 if TYPE_CHECKING:
     import httpx
 
-    # AnthropicSettings is added to config.py in T029.
-    # Forward-reference under TYPE_CHECKING avoids a circular import before
-    # that task lands; the constructor annotation resolves at runtime via
-    # __future__.annotations (PEP 563).
     from code_analyzer.config import AnthropicSettings, CostPricing
 
 logger = structlog.get_logger(__name__)

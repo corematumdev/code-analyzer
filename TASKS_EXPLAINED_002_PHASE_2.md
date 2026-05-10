@@ -2630,5 +2630,239 @@ pytest --tb=no  →  903 passed, 107 skipped, 0 failed  ✅
 
 ---
 
+---
+
+## T027 — Declare `EVENT_CONFIG_LLM_LEGACY_FIELD_CONFLICT` in `logging_events.py`
+
+**Plan phase**: 2F (Config schema refactor) | **Status**: ✅ Complete
+
+### 1. Why This Task Exists
+
+`logging_events.py` is the single closed namespace of structured-log event keys for the whole project. Every `logger.warning(...)` first argument **must** be a constant from this file — the AST gate in `test_logging_config.py` enforces this automatically by scanning source files.
+
+T026 (the migration validator, implemented immediately after) needs to emit a `warning`-level structured-log event when row L4 of the migration table fires (a legacy top-level field conflicts with the same key already present in `[llm.anthropic]`). Without registering the event name here first, T026's call site would use a bare string — a policy violation.
+
+### 2. What Changed
+
+**`src/code_analyzer/logging_events.py`** — one new constant in a new "Config layer" section:
+
+```python
+# ---------------------------------------------------------------------------
+# Config layer
+# ---------------------------------------------------------------------------
+
+EVENT_CONFIG_LLM_LEGACY_FIELD_CONFLICT = "config.llm.legacy_field_conflict"
+```
+
+The section was inserted directly before the existing "Cost tracking" section to keep the file ordered by subsystem. The `ALL_EVENT_KEYS` frozenset at the bottom of the file is computed dynamically from `globals()` — no manual update was needed; the new constant is automatically included.
+
+### 3. Event Specification
+
+| Attribute | Value |
+|---|---|
+| **Name** | `config.llm.legacy_field_conflict` |
+| **Level** | `warning` |
+| **Logger** | `code_analyzer.config` (via `structlog.get_logger(__name__)`) |
+| **Field: `fields`** | `list[str]` — names of conflicting keys, e.g. `["model"]` |
+| **Field: `resolution`** | `str` — always `"sub_table_value_wins"` (single resolution mode) |
+
+This event fires when a user's config file (or env var) sets the same LLM field both at the legacy top level (`[llm].model`) and in the canonical sub-table (`[llm.anthropic].model`). The sub-table value wins silently and the warning tells the user exactly which field is redundant.
+
+---
+
+## T026 — Implement `LLMConfig._migrate_legacy_fields` validator (FR-015)
+
+**Plan phase**: 2F (Config schema refactor) | **Status**: ✅ Complete
+
+### 1. Why This Task Exists
+
+T025 removed the flat fields `model`, `max_tokens`, `api_key_env` from `LLMConfig` and nested them under `AnthropicSettings`. This is the right long-term shape, but it breaks backward compatibility: any `config.toml` that was written before the refactor still uses the legacy flat form. **FR-015** mandates that pre-refactor configs continue to work without manual edits.
+
+T026 adds the runtime bridge: a `@model_validator(mode="before")` that rewrites the raw input dict (before Pydantic validates fields) so that legacy flat keys are hoisted into the `[llm.anthropic]` sub-table. After the validator runs, every downstream code path sees the canonical nested shape, regardless of how the config arrived.
+
+### 2. Architecture — Where the Validator Lives
+
+```
+config loading pipeline
+─────────────────────────────────────────────────────────────────────────────
+  pydantic-settings merges all sources (TOML, env vars, defaults)
+    │
+    ▼
+  LLMConfig.__init__ receives raw dict
+    │
+    ├─ @model_validator(mode="before")  ← T026 adds this hook
+    │    _migrate_legacy_fields(data: dict) → dict
+    │    Rewrites data to canonical shape before field validation
+    │
+    ▼
+  Field validators run  (provider, temperature, anthropic: AnthropicSettings)
+    │
+    ▼
+  Fully validated LLMConfig instance with .anthropic.model, .anthropic.max_tokens, …
+```
+
+The `mode="before"` hook is the right phase:
+- It sees the raw input (can detect both legacy and canonical keys simultaneously).
+- `AnthropicSettings` defaults have not yet been applied, so distinguishing "user wrote nothing" from "user wrote only legacy keys" is unambiguous.
+- After the validator returns, every consumer reads `config.llm.anthropic.<field>` — there is no dual-path logic anywhere else.
+
+### 3. The Migration Table (all 7 rows)
+
+The validator implements all rows from `contracts/config-schema.md`:
+
+| Row | Top-level legacy keys | `[llm.anthropic]` present? | `provider` | Action | Warning? |
+|---|---|---|---|---|---|
+| **L1** | absent | absent | `"anthropic"` | Pass-through | No |
+| **L2** | absent | present | `"anthropic"` | Pass-through | No |
+| **L3** | present | absent | `"anthropic"` | Hoist legacy into synthesized sub-dict | No |
+| **L4** | present (e.g. `model`) | present, same key | `"anthropic"` | Sub-table wins; emit `config.llm.legacy_field_conflict` | **Yes** |
+| **L5** | present (e.g. `model`) | present, different key | `"anthropic"` | Merge non-conflicting legacy keys into sub-table | No |
+| **L6** | present | absent | non-Anthropic (e.g. `"gateway"`) | Raise `ValueError` | N/A |
+| **L7** | present | present | non-Anthropic | Hoist legacy into anthropic sub-table (harmless) | No |
+
+**Why L6 raises:** Legacy flat keys only carry meaning for Anthropic. If the configured provider is `"gateway"` and there is no `[llm.gateway]` sub-table, the user has a misconfiguration. Failing fast per Constitution Principle X (Error Transparency) with a clear, actionable message is the correct response.
+
+**Why L7 does not raise:** The non-Anthropic provider's sub-table (`[llm.gateway]`) is already present. Hoisting the Anthropic legacy keys into `[llm.anthropic]` is harmless (unused by the active provider) and avoids penalizing users who are mid-migration from Anthropic to another provider.
+
+### 4. Implementation Detail — `_migrate_legacy_fields`
+
+**`src/code_analyzer/config.py`** — additions:
+
+New imports added at the module level:
+```python
+import structlog
+from pydantic import BaseModel, ConfigDict, Field, model_validator   # model_validator added
+from code_analyzer.logging_events import EVENT_CONFIG_LLM_LEGACY_FIELD_CONFLICT
+```
+
+The validator added to `LLMConfig`:
+```python
+@model_validator(mode="before")
+@classmethod
+def _migrate_legacy_fields(cls, data: Any) -> Any:
+    if not isinstance(data, dict):
+        return data
+
+    legacy_keys = {"model", "max_tokens", "api_key_env"}
+    legacy_present = {k: data[k] for k in legacy_keys if k in data}
+    if not legacy_present:
+        return data  # L1 / L2: nothing to do
+
+    sub = data.get("anthropic")
+    provider = data.get("provider", "anthropic")
+
+    if provider != "anthropic" and not isinstance(sub, dict):
+        # L6: non-Anthropic provider + no Anthropic sub-table
+        raise ValueError(
+            f"Provider {provider!r} is configured, but legacy top-level "
+            f"fields {sorted(legacy_present)} are present at [llm].* — "
+            f"these only migrate to [llm.anthropic]. Configure {provider!r} "
+            f"under [llm.{provider}] instead."
+        )
+
+    # L3 / L4 / L5 / L7: merge legacy keys into the Anthropic sub-table
+    merged_sub: dict[str, Any] = dict(sub) if isinstance(sub, dict) else {}
+    conflicts: list[str] = []
+    for k, v in legacy_present.items():
+        if k in merged_sub:
+            conflicts.append(k)      # sub-table value wins; don't overwrite
+        else:
+            merged_sub[k] = v
+
+    if conflicts:
+        structlog.get_logger(__name__).warning(
+            EVENT_CONFIG_LLM_LEGACY_FIELD_CONFLICT,
+            fields=conflicts,
+            resolution="sub_table_value_wins",
+        )
+
+    out = dict(data)
+    out["anthropic"] = merged_sub
+    for k in legacy_present:
+        out.pop(k, None)
+    return out
+```
+
+**Key design decisions:**
+
+- **`@classmethod` + `mode="before"`**: Pydantic v2 requires `@classmethod` on `mode="before"` validators. The decorator pair is `@model_validator(mode="before")` then `@classmethod`.
+- **`not isinstance(data, dict)` guard**: Pydantic can pass non-dict inputs (e.g., an already-constructed `LLMConfig` instance in copy scenarios). The guard passes them through unchanged.
+- **Sub-table wins on conflict**: The canonical sub-table value is authoritative. The legacy value is silently discarded and the user is warned. This is the single resolution mode — no ambiguity, no interactive prompts.
+- **`structlog.get_logger(__name__)`**: At module load time `__name__` is `"code_analyzer.config"`. Using `__name__` rather than the literal string keeps the logger name in sync if the module is ever moved.
+
+### 5. Impact on `SimpleNamespace` Bridge in `LLMClient`
+
+`LLMClient.__init__` uses a `SimpleNamespace` adapter to present the pre-refactor `LLMConfig` to the factory. After T025, that adapter already uses `config.provider` and `config.anthropic`. T026 adds no changes to `LLMClient` — the migration validator runs before the `LLMConfig` object is created, so by the time `LLMClient` receives a `config` argument, the config is already in the canonical nested shape.
+
+### 6. Verification Results
+
+All 7 migration rows were verified manually before running the full suite:
+
+```
+L1 (neither set — defaults)      → OK ✅
+L2 (canonical sub-table only)    → OK ✅
+L3 (legacy only — hoist)         → OK ✅
+L4 (conflict — sub-table wins)   → OK ✅  (structlog warning emitted with correct fields)
+L5 (non-conflicting merge)       → OK ✅
+L6 (non-anthropic, no sub-table) → OK ✅  (pydantic.ValidationError with 'gateway' in message)
+L7 (non-anthropic + sub-table)   → OK ✅
+
+pytest --tb=no  →  903 passed, 107 skipped, 0 failed  ✅
+```
+
+---
+
+## T028 — Remove stale forward-reference comment from `AnthropicProvider`
+
+**Plan phase**: 2F (Config schema refactor) | **Status**: ✅ Complete
+
+### 1. Why This Task Exists
+
+When `AnthropicProvider` was implemented in T011 (Phase 2C), `AnthropicSettings` did not yet exist in `config.py`. To allow the constructor annotation `settings: AnthropicSettings` to compile without an `ImportError`, the import was placed under `if TYPE_CHECKING:` with a comment explaining it was a forward reference to be resolved later ("AnthropicSettings is added to config.py in T029").
+
+T024 actually added `AnthropicSettings` to `config.py` (not T029 as originally planned; the task numbering shifted during planning). The `TYPE_CHECKING` import itself was already correct — it was already importing `AnthropicSettings` from `code_analyzer.config`. Only the scaffolding comment was stale.
+
+### 2. What Changed
+
+**`src/code_analyzer/llm/providers/anthropic.py`** — stale comment removed:
+
+Before (lines 46–53):
+```python
+if TYPE_CHECKING:
+    import httpx
+
+    # AnthropicSettings is added to config.py in T029.
+    # Forward-reference under TYPE_CHECKING avoids a circular import before
+    # that task lands; the constructor annotation resolves at runtime via
+    # __future__.annotations (PEP 563).
+    from code_analyzer.config import AnthropicSettings, CostPricing
+```
+
+After:
+```python
+if TYPE_CHECKING:
+    import httpx
+
+    from code_analyzer.config import AnthropicSettings, CostPricing
+```
+
+The import itself was unchanged. Only the three-line comment that explained the forward-reference workaround was removed, since the workaround is no longer necessary — `AnthropicSettings` is now a real, fully-defined class.
+
+### 3. Why `TYPE_CHECKING` Is Still Correct
+
+`AnthropicSettings` is imported under `TYPE_CHECKING` (not at runtime). This is intentional and correct:
+
+- **PEP 563 / `from __future__ import annotations`** is active at the top of the file. This defers all annotation evaluation, so `settings: AnthropicSettings` in the constructor is a string at runtime — not a live reference to the class.
+- The `TYPE_CHECKING` import makes the annotation resolvable for static type checkers (mypy, pyright) without paying the import cost at runtime.
+- `config.py` → `llm/providers/anthropic.py` is a one-directional dependency: `config.py` does not import `AnthropicProvider`. There is no circular import risk. But keeping the import under `TYPE_CHECKING` remains correct practice for consistency with the rest of the codebase.
+
+### 4. Verification Results
+
+```
+pytest --tb=no  →  903 passed, 107 skipped, 0 failed  ✅
+```
+
+---
+
 _Document last updated: 2026-05-10_  
 _Feature 002 · Plan phases A–F · Only completed tasks are documented here_

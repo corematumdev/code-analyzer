@@ -106,6 +106,12 @@ EVENT_SYNTHESIS_MERMAID_RETRY = "synthesis.mermaid.retry"
 EVENT_SYNTHESIS_MERMAID_FALLBACK = "synthesis.mermaid.fallback"
 
 # ---------------------------------------------------------------------------
+# Config layer
+# ---------------------------------------------------------------------------
+
+EVENT_CONFIG_LLM_LEGACY_FIELD_CONFLICT = "config.llm.legacy_field_conflict"
+
+# ---------------------------------------------------------------------------
 # Cost tracking
 # ---------------------------------------------------------------------------
 
