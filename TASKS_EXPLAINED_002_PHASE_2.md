@@ -1433,6 +1433,147 @@ Two things happen:
 
 ---
 
+### 1a. Design Diagram — `AnthropicProvider` (as built in Phase 2C)
+
+#### Class structure
+
+```
+┌─────────────────────────────────────────────────────────────────────┐
+│  src/code_analyzer/llm/providers/anthropic.py                       │
+│                                                                     │
+│  ┌──────────────────────────────────────────────────────────────┐   │
+│  │  «module-level»                                              │   │
+│  │                                                              │   │
+│  │  _RETRY_PROMPT_TEMPLATE  (constant)                          │   │
+│  │  _compute_cost(tokens_prompt, tokens_response, pricing)      │   │
+│  │  _extract_retry_after(exc: RateLimitError) → float|None      │   │
+│  │  _build_metadata(response, start_ms, pricing, ...)           │   │
+│  │       └─ calls _compute_cost                                 │   │
+│  └──────────────────────────────────────────────────────────────┘   │
+│                                                                     │
+│  ┌──────────────────────────────────────────────────────────────┐   │
+│  │  class AnthropicProvider                                     │   │
+│  │                                                              │   │
+│  │  ── Constructor ──────────────────────────────────────────   │   │
+│  │  __init__(settings, cost_pricing, httpx_client=None)         │   │
+│  │    self._settings   ← AnthropicSettings (model, max_tokens,  │   │
+│  │                        api_key_env)                          │   │
+│  │    self._pricing    ← CostPricing (input/output $/M tokens)  │   │
+│  │    self._client     ← anthropic.Anthropic(...)               │   │
+│  │          ╔══════════════════════════════════════╗            │   │
+│  │          ║  test path (httpx_client != None):   ║            │   │
+│  │          ║  Anthropic(api_key=test-placeholder, ║            │   │
+│  │          ║            http_client=httpx_client, ║            │   │
+│  │          ║            max_retries=0)            ║            │   │
+│  │          ║  prod path (httpx_client is None):   ║            │   │
+│  │          ║  Anthropic(api_key=env_var_value)    ║            │   │
+│  │          ╚══════════════════════════════════════╝            │   │
+│  │                                                              │   │
+│  │  ── Public API (LLMProvider Protocol surface) ────────────   │   │
+│  │  complete_with_tool(system, user, tool_name,                 │   │
+│  │                     tool_input_schema, response_model,       │   │
+│  │                     prompt_version)                          │   │
+│  │    → tuple[T, LLMCallMetadata]                               │   │
+│  │         ├─ calls _call_api(...)        ← builds SDK request  │   │
+│  │         ├─ calls _extract_tool_block() ← finds tool_use block│   │
+│  │         ├─ validates response_model (Pydantic)               │   │
+│  │         ├─ on ValidationError: retry once via _call_api      │   │
+│  │         │    └─ uses _RETRY_PROMPT_TEMPLATE for feedback msg │   │
+│  │         └─ calls _build_metadata()    ← builds telemetry     │   │
+│  │                                                              │   │
+│  │  complete_text(system, user, prompt_version)                 │   │
+│  │    → tuple[str, LLMCallMetadata]                             │   │
+│  │         ├─ calls _call_api(...)        ← no tools/tool_choice│   │
+│  │         ├─ calls _extract_text()       ← content[0].text     │   │
+│  │         └─ calls _build_metadata()                           │   │
+│  │                                                              │   │
+│  │  ── Private helpers ───────────────────────────────────────  │   │
+│  │  _call_api(system, messages, tools?, tool_choice?)           │   │
+│  │    → anthropic.types.Message                                 │   │
+│  │         └─ maps SDK exceptions → LLM* hierarchy:             │   │
+│  │              APIConnectionError  → LLMConnectionError        │   │
+│  │              APITimeoutError     → LLMConnectionError        │   │
+│  │              RateLimitError      → LLMRateLimitError         │   │
+│  │                └─ calls _extract_retry_after(exc)            │   │
+│  │              AuthenticationError → LLMAuthError              │   │
+│  │              PermissionDeniedError→ LLMAuthError             │   │
+│  │              NotFoundError       → LLMModelDeprecatedError   │   │
+│  │              APIStatusError      → LLMUnexpectedError        │   │
+│  │              Exception           → LLMUnexpectedError        │   │
+│  │                                                              │   │
+│  │  _extract_tool_block(response, tool_name)                    │   │
+│  │    → anthropic.types.ToolUseBlock  (or LLMUnexpectedError)   │   │
+│  │                                                              │   │
+│  │  _extract_text(response)                                     │   │
+│  │    → str  (or LLMUnexpectedError if not a text block)        │   │
+│  └──────────────────────────────────────────────────────────────┘   │
+└─────────────────────────────────────────────────────────────────────┘
+```
+
+#### Complete call flow — `complete_with_tool` (happy path)
+
+```
+Pipeline code (enricher/auditor)
+        │
+        │  llm_client.complete_with_tool(system, user, tool_name,
+        │                                tool_input_schema, MethodSpec,
+        │                                "enrichment-v1.0")
+        ▼
+┌─────────────────────────────────────┐
+│  LLMClient (llm/client.py)          │   ← façade; no SDK import
+│  self._provider.complete_with_tool(…) │
+└──────────────┬──────────────────────┘
+               │
+               ▼
+┌─────────────────────────────────────────────────┐
+│  AnthropicProvider.complete_with_tool           │
+│                                                 │
+│  1. start_ms = time.monotonic() * 1000          │
+│  2. _call_api(system, messages=[user_msg],      │
+│               tools=[schema], tool_choice=force)│
+│      │                                          │
+│      ▼                                          │
+│  ┌───────────────────────────────────────────┐  │
+│  │ anthropic.Anthropic.messages.create(      │  │
+│  │   model=settings.model,                  │  │
+│  │   max_tokens=settings.max_tokens,         │  │
+│  │   temperature=0.0,                        │  │
+│  │   system=..., messages=...,               │  │
+│  │   tools=..., tool_choice=...             │  │
+│  │ )  ←── respx intercepts in tests         │  │
+│  └──────────────┬────────────────────────────┘  │
+│                 │ anthropic.types.Message        │
+│  3. _extract_tool_block(response, tool_name)     │
+│      → ToolUseBlock (input: dict)               │
+│  4. response_model.model_validate(tool_input)   │
+│      → MethodSpec instance                      │
+│      [on ValidationError: retry once]           │
+│  5. _build_metadata(response, start_ms,         │
+│                     self._pricing, prompt_ver)  │
+│      → LLMCallMetadata(model, tokens_prompt,    │
+│                        tokens_response,         │
+│                        latency_ms, cost_usd,    │
+│                        request_id, ...)         │
+│  6. return (MethodSpec, LLMCallMetadata)        │
+└─────────────────────────────────────────────────┘
+               │
+               ▼
+        (MethodSpec, LLMCallMetadata) returned to enricher
+```
+
+#### Key design properties
+
+| Property | How it's achieved |
+|---|---|
+| **SDK isolation** | `import anthropic` appears only here; AST gate (T061) enforces it |
+| **Retry-on-validation** | `complete_with_tool` retries once with `_RETRY_PROMPT_TEMPLATE` feedback turn |
+| **Cost telemetry** | `_build_metadata` accumulates retry tokens so cost_usd covers the full interaction |
+| **Test seam** | `httpx_client` forwarded to `anthropic.Anthropic(http_client=…, max_retries=0)` |
+| **Exception identity** | All 7 exception classes imported from `types.py`; identical class objects to pre-refactor |
+| **Reproducibility** | `temperature=0.0` hardcoded in `_call_api` (Constitution Principle V) |
+
+---
+
 ### 2. What Changed
 
 #### `src/code_analyzer/llm/providers/anthropic.py` — `__init__` wired
