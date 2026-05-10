@@ -631,5 +631,163 @@ the `LLMProvider` `@runtime_checkable` Protocol. This is the first
 
 ---
 
+---
+
+## T009 — Create `llm/provider.py` with `LLMProvider` Protocol ✅
+
+**Completed**: 2026-05-10  
+**Status in tasks.md**: `[X]`  
+**Plan phase**: B — `LLMProvider` Protocol (FR-001)
+
+---
+
+### 1. What This Task Is and Why It Exists
+
+T009 is the first step of Phase 2B and the architectural heart of Feature 002.
+It creates the **pluggable-provider boundary** as a Python `Protocol`.
+
+Before this task, the pipeline was hardwired to `LLMClient`, which in turn
+hardwired to the Anthropic SDK. To make the system pluggable (Fidelity GenAI
+Gateway, OpenAI, or any future LLM), callers need a contract they can code to
+that isn't tied to Anthropic's types. That contract is `LLMProvider`.
+
+Key architectural properties the Protocol enforces:
+
+1. **No SDK types in the surface.** Both methods (`complete_with_tool` and
+   `complete_text`) carry only stdlib types (`str`, `dict`, `tuple`), Pydantic
+   types (`BaseModel`, `TypeVar`), and the project-neutral `LLMCallMetadata`.
+   No `anthropic.types.*`, no `openai.*`, no `httpx.*`.
+
+2. **Structural subtyping (duck typing).** Any class that defines the two
+   required methods satisfies the contract automatically — it doesn't have to
+   inherit from `LLMProvider`. `LLMClient` already satisfies it (verified in
+   T010). Future providers (`AnthropicProvider`, a hypothetical
+   `FidelityProvider`) satisfy it by implementing the same two methods.
+
+3. **`@runtime_checkable`.** Enables `isinstance(obj, LLMProvider)` in
+   conformance tests. This is used by T010 and later by `EchoProvider` tests
+   (T046) to verify that a class satisfies the contract without calling it.
+
+---
+
+### 2. What Was Created
+
+**New file**: `src/code_analyzer/llm/provider.py`
+
+Complete module (63 lines including docstring):
+
+```python
+from __future__ import annotations
+
+from typing import Any, Protocol, TypeVar, runtime_checkable
+
+from pydantic import BaseModel
+
+from code_analyzer.llm.types import LLMCallMetadata
+
+T = TypeVar("T", bound=BaseModel)
+
+
+@runtime_checkable
+class LLMProvider(Protocol):
+    def complete_with_tool(
+        self,
+        system: str,
+        user: str,
+        tool_name: str,
+        tool_input_schema: dict[str, Any],
+        response_model: type[T],
+        prompt_version: str,
+    ) -> tuple[T, LLMCallMetadata]: ...
+
+    def complete_text(
+        self,
+        system: str,
+        user: str,
+        prompt_version: str,
+    ) -> tuple[str, LLMCallMetadata]: ...
+```
+
+The module also has a 12-line docstring explaining the boundary purpose and the
+`@runtime_checkable` limitation (names-only, not signatures).
+
+---
+
+### 3. What Was Not Changed
+
+This is a pure addition. Every existing file is untouched:
+- `client.py` — not modified
+- `types.py` — not modified
+- `__init__.py` — not modified (Protocol deliberately not re-exported there;
+  see T007 design decision 2)
+
+---
+
+### 4. Design Decisions
+
+#### Decision 1: Protocol, not ABC
+
+`typing.Protocol` uses **structural subtyping** — a class satisfies the
+Protocol just by having the right methods, with no inheritance required.
+`abc.ABC` would require every provider to explicitly `class FooProvider(LLMProvider)`,
+which forces a vendor-code dependency when a third party wants to wrap their
+own class. Protocol avoids this entirely.
+
+#### Decision 2: `T = TypeVar("T", bound=BaseModel)` at module scope
+
+The TypeVar must be at module scope (not inside the method) so the same `T`
+ties the `response_model: type[T]` parameter to the `-> tuple[T, ...]` return
+type. If defined inside the method, each use would be a fresh TypeVar and the
+generic constraint would be lost. This matches `LLMClient.complete_with_tool`
+exactly.
+
+#### Decision 3: `@runtime_checkable` despite its limitations
+
+`@runtime_checkable` only checks method *names*, not signatures. A class with
+`def complete_with_tool(self): pass` (wrong signature) would still pass
+`isinstance`. This is a well-known limitation of Protocol. It is acceptable
+here because:
+- The production factory (`build_llm_provider`) constructs providers via a
+  closed dispatch set — it never receives arbitrary objects
+- The conformance test suite (T026, T046) calls the methods and verifies the
+  return types, which catches signature errors that `isinstance` misses
+- The alternative (making it non-runtime-checkable) would prevent tests from
+  using `isinstance` at all, losing even the name-level check
+
+#### Decision 4: Module docstring mentions `LLMClient` as the pipeline façade
+
+The docstring notes that pipeline code should continue using `LLMClient`, not
+switch to `LLMProvider` directly. This preserves backward compatibility
+(FR-006) and prevents premature spreading of the new abstraction before the
+façade is wired up in Phase 2E.
+
+---
+
+### 5. Verification Results
+
+```
+from code_analyzer.llm.provider import LLMProvider
+LLMProvider.__protocol_attrs__  →  {'complete_text', 'complete_with_tool'}
+
+isinstance(MinimalConformingObj, LLMProvider)   → True  ✅
+isinstance(NonConformingObj, LLMProvider)       → False ✅
+
+pytest --tb=no  →  873 passed, 107 skipped, 0 failed ✅ (baseline unchanged)
+```
+
+---
+
+### 6. Phase 2B Status
+
+| Task | Description | Status |
+|---|---|---|
+| T009 | Create `LLMProvider` Protocol | ✅ |
+| T010 | Unit test: `__protocol_attrs__` + `isinstance` | pending |
+
+**Checkpoint B** ("Protocol defined and importable; no production caller uses
+it yet") will be formally satisfied after T010 adds the explicit test file.
+
+---
+
 _Document last updated: 2026-05-10_  
 _Feature 002 · Phase 2 · Only completed tasks are documented here_

@@ -57,7 +57,7 @@ Single Python project with `src/`-layout (inherited from 001-mvp-pipeline):
 
 ### Plan phase B — `LLMProvider` Protocol (FR-001)
 
-- [ ] T009 Create `src/code_analyzer/llm/provider.py` defining `LLMProvider` as a `@runtime_checkable` `typing.Protocol` with `complete_with_tool` and `complete_text` methods. Signatures match today's `LLMClient` exactly (see [data-model.md §1](./data-model.md#1-llmprovider-protocol--srccode_analyzerllmproviderpy)). Module-scoped `T = TypeVar("T", bound=BaseModel)`. The Protocol imports `LLMCallMetadata` from `code_analyzer.llm.types` only; no SDK imports.
+- [X] T009 Create `src/code_analyzer/llm/provider.py` defining `LLMProvider` as a `@runtime_checkable` `typing.Protocol` with `complete_with_tool` and `complete_text` methods. Signatures match today's `LLMClient` exactly (see [data-model.md §1](./data-model.md#1-llmprovider-protocol--srccode_analyzerllmproviderpy)). Module-scoped `T = TypeVar("T", bound=BaseModel)`. The Protocol imports `LLMCallMetadata` from `code_analyzer.llm.types` only; no SDK imports.
 - [ ] T010 Add a small unit test `tests/unit/test_provider.py` asserting `from code_analyzer.llm.provider import LLMProvider` succeeds and that `LLMProvider.__protocol_attrs__` (or runtime-checkable equivalent) reports both `complete_with_tool` and `complete_text`. (Full conformance tests for `AnthropicProvider` and `EchoProvider` come later in T026 and T046.)
 
 **Checkpoint B**: Protocol defined and importable; no production caller uses it yet.
