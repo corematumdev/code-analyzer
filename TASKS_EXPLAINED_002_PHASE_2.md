@@ -1877,7 +1877,100 @@ import lives inside the `if name == "anthropic":` branch (FR-009, R0.3).
 
 ---
 
-### 3. Design Decisions
+### 3. Diagrams
+
+#### Diagram A — Factory call-flow (all three paths)
+
+```mermaid
+flowchart TD
+    CALLER["Pipeline / LLMClient\nbuild_llm_provider(config)"]
+    CHECK{"config.llm.provider\nin _VALID_PROVIDERS?"}
+    VE["❌ raise ValueError\n'Unknown LLM provider X.\nValid values are: anthropic'"]
+    BRANCH_A{"name == 'anthropic'?"}
+    LAZY_IMPORT["Lazy import:\nfrom ...providers.anthropic\nimport AnthropicProvider"]
+    IMPORT_OK{"ImportError?"}
+    RE["❌ raise RuntimeError\n'anthropic SDK not installed.\npip install / uv add'"]
+    CONSTRUCT["AnthropicProvider(\n  settings=config.llm.anthropic,\n  cost_pricing=config.cost.pricing_for(...)\n)"]
+    RETURN["✅ return LLMProvider"]
+    UNREACHABLE["AssertionError\nunreachable guard"]
+
+    CALLER --> CHECK
+    CHECK -- "NO" --> VE
+    CHECK -- "YES" --> BRANCH_A
+    BRANCH_A -- "yes" --> LAZY_IMPORT
+    BRANCH_A -- "no (future providers)" --> UNREACHABLE
+    LAZY_IMPORT --> IMPORT_OK
+    IMPORT_OK -- "yes" --> RE
+    IMPORT_OK -- "no" --> CONSTRUCT
+    CONSTRUCT --> RETURN
+
+    style VE fill:#fdd,stroke:#c00
+    style RE fill:#fdd,stroke:#c00
+    style UNREACHABLE fill:#fdd,stroke:#c00
+    style RETURN fill:#dfd,stroke:#090
+    style LAZY_IMPORT fill:#ffd,stroke:#990
+```
+
+#### Diagram B — Import boundary: what loads when
+
+```mermaid
+flowchart LR
+    subgraph AT_IMPORT_TIME["At import time\n(import code_analyzer.llm.factory)"]
+        direction TB
+        F1["factory.py module-level:\n__future__, TYPE_CHECKING\n_VALID_PROVIDERS = frozenset(…)"]
+        F2["TYPE_CHECKING only\n(never at runtime):\n  AppConfig\n  LLMProvider"]
+        F1 -.->|"guarded by\nTYPE_CHECKING"| F2
+    end
+
+    subgraph AT_CALL_TIME["At call time\n(build_llm_provider(config) invoked)"]
+        direction TB
+        C1["from ...providers.anthropic\nimport AnthropicProvider"]
+        C2["import anthropic\n(vendor SDK)"]
+        C3["AnthropicProvider.__init__()"]
+        C1 --> C2 --> C3
+    end
+
+    AT_IMPORT_TIME -->|"first call with\nprovider='anthropic'"| AT_CALL_TIME
+
+    style AT_IMPORT_TIME fill:#e8f4f8,stroke:#369
+    style AT_CALL_TIME fill:#f8f4e8,stroke:#963
+    style C2 fill:#ffd,stroke:#990
+```
+
+#### Diagram C — Where factory.py fits in the full module graph
+
+```mermaid
+flowchart TD
+    CLI["CLI / Pipeline code\n(enricher, synthesizer, etc.)"]
+    CLIENT["llm/client.py\nLLMClient façade"]
+    FACTORY["llm/factory.py\nbuild_llm_provider()\n━━━━━━━━━━━━━━━━━\n_VALID_PROVIDERS\n= frozenset({'anthropic'})"]
+    PROTOCOL["llm/provider.py\nLLMProvider Protocol"]
+    ANTHROPIC["llm/providers/anthropic.py\nAnthropicProvider\n(only file allowed\nto import anthropic SDK)"]
+    SDK["anthropic SDK\n(optional extra)"]
+    CONFIG["config.py\nAppConfig / LLMConfig\n(llm.provider field — Phase F)"]
+
+    CLI -->|"constructs via"| CLIENT
+    CLIENT -->|"delegates to"| PROTOCOL
+    CLIENT -->|"creates via\nbuild_llm_provider(config)"| FACTORY
+    FACTORY -.->|"lazy import\nat call time"| ANTHROPIC
+    ANTHROPIC -->|"implements"| PROTOCOL
+    ANTHROPIC -->|"import anthropic"| SDK
+    FACTORY -->|"reads config.llm.provider"| CONFIG
+
+    style FACTORY fill:#e8f0fe,stroke:#36c,stroke-width:2px
+    style ANTHROPIC fill:#fff8e1,stroke:#f90
+    style SDK fill:#fce8e8,stroke:#c33
+    style PROTOCOL fill:#e8fee8,stroke:#090
+```
+
+**Key takeaway from the diagrams:**
+- Diagram A shows that `factory.py` is a pure dispatcher — it has exactly three outcomes: `ValueError`, `RuntimeError`, or a valid `LLMProvider` instance.
+- Diagram B shows the import-time vs. call-time split. At import time, `factory.py` loads nothing vendor-specific; the SDK only enters `sys.modules` when a call is actually made.
+- Diagram C shows `factory.py`'s place in the overall layered architecture: it sits between `LLMClient` (the façade, facing the pipeline) and `AnthropicProvider` (the concrete implementation facing the SDK). The `LLMProvider` Protocol sits above both as the structural contract.
+
+---
+
+### 4. Design Decisions
 
 #### The lazy-import technique (R0.3)
 
@@ -1917,7 +2010,7 @@ a corresponding branch.
 
 ---
 
-### 4. Note on the T019 Lazy-Import Check
+### 5. Note on the T019 Lazy-Import Check
 
 The lazy-import property of `factory.py` itself is confirmed by checking
 `vars(factory_module)` — no `anthropic` key present.
@@ -1935,7 +2028,7 @@ correct approach and is unaffected by the current `client.py` state.
 
 ---
 
-### 5. Verification Results
+### 6. Verification Results
 
 ```
 # factory.py namespace check (isolation via importlib.util.spec_from_file_location)
@@ -1949,7 +2042,7 @@ pytest --tb=no  →  883 passed, 107 skipped, 0 failed ✅ (pure addition)
 
 ---
 
-### 6. Phase 2D Status
+### 7. Phase 2D Status
 
 | Task | Description | Status |
 |---|---|---|
