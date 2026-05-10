@@ -1252,5 +1252,157 @@ pytest --tb=no  →  883 passed, 107 skipped, 0 failed ✅ (baseline unchanged)
 
 ---
 
+---
+
+## T013 — Move `complete_with_tool`, `complete_text` + Remaining Free Helpers into `AnthropicProvider` ✅
+
+**Completed**: 2026-05-10  
+**Status in tasks.md**: `[X]`  
+**Plan phase**: C — `AnthropicProvider` extraction (FR-002)
+
+---
+
+### 1. What This Task Is and Why It Exists
+
+T013 completes the "logic migration" phase for `AnthropicProvider`. After T012
+the three private helpers had real bodies. T013 fills in the two public methods
+and adds the remaining free helpers they depend on.
+
+Items moved from `client.py` to `providers/anthropic.py`:
+
+| Item | Type | Notes |
+|---|---|---|
+| `_RETRY_PROMPT_TEMPLATE` | module-level constant | Verbatim |
+| `_compute_cost` | module-level free function | Verbatim |
+| `_build_metadata` | module-level free function | Verbatim (calls `_compute_cost`) |
+| `complete_with_tool` body | public method | Verbatim (calls `_RETRY_PROMPT_TEMPLATE`, `_build_metadata`, `self._pricing`) |
+| `complete_text` body | public method | Verbatim (calls `_build_metadata`, `self._pricing`) |
+
+`_extract_retry_after` (also a free helper) was already moved in T012. T013
+notes this and skips it.
+
+`client.py` is still untouched — the big cut-over happens in T014.
+
+---
+
+### 2. What Changed
+
+**File modified**: `src/code_analyzer/llm/providers/anthropic.py`
+
+#### Added to module-level helpers section
+
+```python
+_RETRY_PROMPT_TEMPLATE = (
+    "Your previous response could not be parsed as the required schema.\n"
+    "The validation error was:\n"
+    "{error_json}\n\n"
+    "Please call the {tool_name} tool again with valid arguments."
+)
+
+def _compute_cost(
+    tokens_prompt: int, tokens_response: int, pricing: CostPricing
+) -> float:
+    return (tokens_prompt * pricing.input_per_million / 1_000_000) + (
+        tokens_response * pricing.output_per_million / 1_000_000
+    )
+
+def _build_metadata(
+    response: anthropic.types.Message,
+    start_ms: float,
+    pricing: CostPricing,
+    prompt_version: str,
+    tokens_prompt_extra: int = 0,
+    tokens_response_extra: int = 0,
+) -> LLMCallMetadata:
+    tokens_prompt = response.usage.input_tokens + tokens_prompt_extra
+    tokens_response = response.usage.output_tokens + tokens_response_extra
+    return LLMCallMetadata(
+        model=response.model,
+        tokens_prompt=tokens_prompt,
+        tokens_response=tokens_response,
+        latency_ms=int(time.monotonic() * 1000 - start_ms),
+        cost_usd=_compute_cost(tokens_prompt, tokens_response, pricing),
+        request_id=response.id,
+        prompt_version=prompt_version,
+    )
+```
+
+All three are verbatim from `client.py`. `_build_metadata` calls `_compute_cost`
+and `time.monotonic()` — both are now available in the same module.
+
+#### Filled in: `complete_with_tool` (replacing stub)
+
+Verbatim body from `LLMClient.complete_with_tool`. **Zero attribute
+substitutions needed**: the method calls `self._pricing` (same attribute name
+in both `LLMClient` and `AnthropicProvider`), module-level `_RETRY_PROMPT_TEMPLATE`
+and `_build_metadata` (both now in `providers/anthropic.py`), and
+`self._call_api`/`self._extract_tool_block` (both already in `AnthropicProvider`
+from T012). No source-level changes from the original.
+
+#### Filled in: `complete_text` (replacing stub)
+
+Verbatim body from `LLMClient.complete_text`. Same reasoning — no substitutions.
+
+---
+
+### 3. Module-Level Helper Ordering
+
+The helpers section in `anthropic.py` is now ordered:
+
+```
+_RETRY_PROMPT_TEMPLATE   ← T013 (constant used by complete_with_tool)
+_compute_cost            ← T013 (called by _build_metadata)
+_extract_retry_after     ← T012 (called by _call_api)
+_build_metadata          ← T013 (calls _compute_cost; used by both public methods)
+```
+
+`_build_metadata` must come after `_compute_cost` (which it calls). The
+`_extract_retry_after` helper sits between them in the file order, which is
+fine since Python resolves module-level names at call time, not definition time.
+
+---
+
+### 4. State of `AnthropicProvider` After T013
+
+| Method | Status |
+|---|---|
+| `__init__` | Still `NotImplementedError` stub — wired in T014 |
+| `complete_with_tool` | ✅ Real body (moved from `client.py`) |
+| `complete_text` | ✅ Real body (moved from `client.py`) |
+| `_call_api` | ✅ Real body (moved in T012) |
+| `_extract_tool_block` | ✅ Real body (moved in T012) |
+| `_extract_text` | ✅ Real body (moved in T012) |
+
+`AnthropicProvider` now has all the logic it needs to function — it just can't
+be instantiated yet because `__init__` raises. T014 fixes that.
+
+---
+
+### 5. Verification Results
+
+```
+_compute_cost, _build_metadata, _RETRY_PROMPT_TEMPLATE: OK
+complete_with_tool: real body with retry logic: OK
+complete_text: real body: OK
+__init__ still raises NotImplementedError (T014): OK
+_compute_cost(1M + 1M tokens @ 3+15 USD/M) = 18.0 USD: OK
+
+pytest --tb=no  →  883 passed, 107 skipped, 0 failed ✅ (baseline unchanged)
+```
+
+---
+
+### 6. Phase 2C Status
+
+| Task | Description | Status |
+|---|---|---|
+| T011 | Create `providers/` package + skeleton | ✅ |
+| T012 | Move `_call_api`, `_extract_tool_block`, `_extract_text` + `_extract_retry_after` | ✅ |
+| T013 | Move `complete_with_tool`, `complete_text` + `_compute_cost`, `_build_metadata`, `_RETRY_PROMPT_TEMPLATE` | ✅ |
+| T014 | Move `__init__` body; rewrite `LLMClient` to delegate to `AnthropicProvider` | pending |
+| T015 | Verify zero `anthropic` refs in `client.py`; 24 tests pass | pending |
+
+---
+
 _Document last updated: 2026-05-10_  
 _Feature 002 · Phase 2 · Only completed tasks are documented here_

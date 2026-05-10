@@ -58,8 +58,23 @@ T = TypeVar("T", bound=BaseModel)
 
 
 # ---------------------------------------------------------------------------
-# Module-level helpers (moved from client.py; used by AnthropicProvider._call_api)
+# Module-level helpers (moved from client.py in T012 / T013)
 # ---------------------------------------------------------------------------
+
+_RETRY_PROMPT_TEMPLATE = (
+    "Your previous response could not be parsed as the required schema.\n"
+    "The validation error was:\n"
+    "{error_json}\n\n"
+    "Please call the {tool_name} tool again with valid arguments."
+)
+
+
+def _compute_cost(
+    tokens_prompt: int, tokens_response: int, pricing: CostPricing
+) -> float:
+    return (tokens_prompt * pricing.input_per_million / 1_000_000) + (
+        tokens_response * pricing.output_per_million / 1_000_000
+    )
 
 
 def _extract_retry_after(exc: anthropic.RateLimitError) -> float | None:
@@ -69,6 +84,33 @@ def _extract_retry_after(exc: anthropic.RateLimitError) -> float | None:
         return float(header) if header is not None else None
     except Exception:  # noqa: BLE001 -- retry-after header parsing is best-effort; None means no hint
         return None
+
+
+def _build_metadata(
+    response: anthropic.types.Message,
+    start_ms: float,
+    pricing: CostPricing,
+    prompt_version: str,
+    tokens_prompt_extra: int = 0,
+    tokens_response_extra: int = 0,
+) -> LLMCallMetadata:
+    """Build ``LLMCallMetadata`` from a final SDK response object.
+
+    ``tokens_prompt_extra`` / ``tokens_response_extra`` allow callers to
+    accumulate tokens from earlier retry attempts so the reported cost is
+    the total for the full interaction, not just the last call.
+    """
+    tokens_prompt = response.usage.input_tokens + tokens_prompt_extra
+    tokens_response = response.usage.output_tokens + tokens_response_extra
+    return LLMCallMetadata(
+        model=response.model,
+        tokens_prompt=tokens_prompt,
+        tokens_response=tokens_response,
+        latency_ms=int(time.monotonic() * 1000 - start_ms),
+        cost_usd=_compute_cost(tokens_prompt, tokens_response, pricing),
+        request_id=response.id,
+        prompt_version=prompt_version,
+    )
 
 
 class AnthropicProvider:
@@ -113,9 +155,115 @@ class AnthropicProvider:
     ) -> tuple[T, LLMCallMetadata]:
         """Force the model to call ``tool_name``; parse its input as ``response_model``.
 
-        Body moved from LLMClient.complete_with_tool in T013.
+        Retries once on ``ValidationError`` per contracts/llm-provider.md.
+
+        Returns:
+            ``(parsed_response, metadata)`` on success.
+
+        Raises:
+            LLMSchemaValidationError: response cannot be parsed after one retry.
+            LLMConnectionError: network failure.
+            LLMRateLimitError: HTTP 429.
+            LLMAuthError: HTTP 401/403.
+            LLMModelDeprecatedError: HTTP 404 (model not found / deprecated).
+            LLMUnexpectedError: any other exception.
         """
-        raise NotImplementedError("AnthropicProvider.complete_with_tool not yet wired (T013)")  # pragma: no cover
+        start_ms = time.monotonic() * 1000
+        tools: list[dict[str, Any]] = [{"name": tool_name, "input_schema": tool_input_schema}]
+        tool_choice: dict[str, Any] = {"type": "tool", "name": tool_name}
+        messages: list[dict[str, Any]] = [{"role": "user", "content": user}]
+
+        response = self._call_api(
+            system=system,
+            messages=messages,
+            tools=tools,
+            tool_choice=tool_choice,
+        )
+
+        tool_block = self._extract_tool_block(response, tool_name)
+        # Accumulate retry tokens for accurate cost reporting
+        tokens_prompt_extra = 0
+        tokens_response_extra = 0
+
+        tool_input = tool_block.input
+        try:
+            parsed = response_model.model_validate(tool_input)
+        except ValidationError as first_error:
+            # --- Retry once with the validation error feedback ---
+            logger.info(
+                EVENT_ENRICHMENT_METHOD_LLM_CALL_RETRIED,
+                tool_name=tool_name,
+                prompt_version=prompt_version,
+                error=str(first_error),
+            )
+            tokens_prompt_extra += response.usage.input_tokens
+            tokens_response_extra += response.usage.output_tokens
+
+            # The Anthropic API requires a tool_result block immediately after
+            # every tool_use block in an assistant message.  We echo the
+            # validation error back as the tool_result so the model can
+            # self-correct on the next call.
+            retry_user = _RETRY_PROMPT_TEMPLATE.format(
+                error_json=first_error.json(),
+                tool_name=tool_name,
+            )
+            messages = [
+                {"role": "user", "content": user},
+                {"role": "assistant", "content": list(response.content)},
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": tool_block.id,
+                            "content": retry_user,
+                        }
+                    ],
+                },
+            ]
+            retry_response = self._call_api(
+                system=system,
+                messages=messages,
+                tools=tools,
+                tool_choice=tool_choice,
+            )
+            retry_tool_block = self._extract_tool_block(retry_response, tool_name)
+            retry_input = retry_tool_block.input
+            try:
+                parsed = response_model.model_validate(retry_input)
+            except ValidationError as retry_error:
+                metadata = _build_metadata(
+                    retry_response,
+                    start_ms,
+                    self._pricing,
+                    prompt_version,
+                    tokens_prompt_extra,
+                    tokens_response_extra,
+                )
+                logger.error(
+                    EVENT_ERROR_LLM_VALIDATION_FAILURE,
+                    tool_name=tool_name,
+                    prompt_version=prompt_version,
+                    original_error=first_error.json(),
+                    retry_error=retry_error.json(),
+                )
+                raise LLMSchemaValidationError(
+                    f"Tool '{tool_name}' response failed validation after one retry.",
+                    original_error=first_error,
+                    retry_error=retry_error,
+                    metadata=metadata,
+                ) from retry_error
+            response = retry_response
+
+        metadata = _build_metadata(
+            response,
+            start_ms,
+            self._pricing,
+            prompt_version,
+            tokens_prompt_extra,
+            tokens_response_extra,
+        )
+        return parsed, metadata
 
     def complete_text(
         self,
@@ -125,9 +273,23 @@ class AnthropicProvider:
     ) -> tuple[str, LLMCallMetadata]:
         """Free-form text completion.  Used for synthesis (Markdown output).
 
-        Body moved from LLMClient.complete_text in T013.
+        Returns:
+            ``(text, metadata)`` where ``text`` is ``response.content[0].text``.
+
+        Raises:
+            LLMConnectionError: network failure.
+            LLMRateLimitError: HTTP 429.
+            LLMAuthError: HTTP 401/403.
+            LLMModelDeprecatedError: HTTP 404.
+            LLMUnexpectedError: any other exception.
         """
-        raise NotImplementedError("AnthropicProvider.complete_text not yet wired (T013)")  # pragma: no cover
+        start_ms = time.monotonic() * 1000
+        messages: list[dict[str, Any]] = [{"role": "user", "content": user}]
+
+        response = self._call_api(system=system, messages=messages)
+        text = self._extract_text(response)
+        metadata = _build_metadata(response, start_ms, self._pricing, prompt_version)
+        return text, metadata
 
     # ------------------------------------------------------------------
     # Private helpers (moved from client.py in T012)
