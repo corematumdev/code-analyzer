@@ -2444,5 +2444,84 @@ Same pattern for `complete_text`.
 
 ---
 
+---
+
+## T024 — Add `AnthropicSettings` to `config.py` ✅
+
+**Completed**: 2026-05-10  
+**Status in tasks.md**: `[X]`  
+**Plan phase**: F — Config schema (FR-007, FR-015)
+
+---
+
+### 1. What This Task Does and Why
+
+T024 is the first step of Plan phase F: add `AnthropicSettings` as a new Pydantic `BaseModel` to `src/code_analyzer/config.py`, positioned immediately before `LLMConfig`.
+
+This is the **provider-specific settings class** for `AnthropicProvider`. Before T024 the fields `model`, `max_tokens`, and `api_key_env` lived directly on `LLMConfig` (the flat, pre-refactor shape). Phase F's goal is to move them one level down into `[llm.anthropic]` in TOML and into `config.llm.anthropic` at runtime — done incrementally:
+
+| Task | Change |
+|---|---|
+| **T024** | Introduce `AnthropicSettings` class (additive only) |
+| T025 | Add `provider` + `anthropic` fields to `LLMConfig` |
+| T026 | Add legacy-field migration validator |
+| T027 | Add event constant to `logging_events.py` |
+| T028 | Update `AnthropicProvider` TYPE_CHECKING import |
+| T029 | Update factory to read `config.llm.anthropic` |
+| T030 | Update all `config.llm.{model,max_tokens,api_key_env}` read-sites |
+| T031 | Final verification |
+
+T024 is purely additive — no existing code is modified.
+
+---
+
+### 2. What Was Added
+
+**In `src/code_analyzer/config.py`**, immediately before `LLMConfig`:
+
+```python
+class AnthropicSettings(BaseModel):
+    """Provider-specific settings for AnthropicProvider.
+
+    Lives under [llm.anthropic] in config.toml.  Pre-refactor configs that
+    place these fields at the top level under [llm] are migrated by
+    LLMConfig's model_validator (FR-015, T026).
+    """
+
+    model: str = "claude-sonnet-4-5"
+    max_tokens: int = 4096
+    api_key_env: str = "ANTHROPIC_API_KEY"
+```
+
+`LLMConfig` is **unchanged** in T024. T025 will add `provider` and `anthropic` to it.
+
+---
+
+### 3. Design Notes
+
+#### Why these three fields, not `temperature`?
+
+`temperature` is **provider-neutral** (Principle V). Every provider must use `temperature=0.0` for reproducibility — it stays on `LLMConfig`. Moving it into `AnthropicSettings` would force every future provider to redeclare the same constraint and risk drift.
+
+`model`, `max_tokens`, and `api_key_env` are Anthropic-specific. A future `FidelityGatewayProvider` would have entirely different fields in its own `GatewaySettings` sub-model.
+
+#### Placement
+
+`AnthropicSettings` is placed immediately before `LLMConfig` so `LLMConfig` can reference it once T025 adds the `anthropic` field. This matches the existing pattern (`JgfConfig` before `GraphConfig`, `JqassistantConfig` before `ScanConfig`).
+
+---
+
+### 4. Verification Results
+
+```
+AnthropicSettings()  →  model='claude-sonnet-4-5', max_tokens=4096,
+                         api_key_env='ANTHROPIC_API_KEY'  ✅
+LLMConfig() unchanged  ✅
+from code_analyzer.config import AnthropicSettings  ✅
+pytest --tb=no  →  903 passed, 107 skipped, 0 failed  ✅ (purely additive)
+```
+
+---
+
 _Document last updated: 2026-05-10_  
-_Feature 002 · Phase 2 · Only completed tasks are documented here_
+_Feature 002 · Plan phases A–F · Only completed tasks are documented here_
