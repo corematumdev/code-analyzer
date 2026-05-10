@@ -2343,11 +2343,104 @@ pytest --tb=no
 | Task | Description | Status |
 |---|---|---|
 | T020 | Slim `LLMClient` to factory façade; add `httpx_client` to factory | ✅ |
-| T021 | Wire `httpx_client` forwarding (factory param) | see note* |
-| T022 | Verify 24 `test_llm_client.py` tests pass | pending |
-| T023 | Add `tests/unit/test_facade.py` | pending |
+| T021 | Wire `httpx_client` forwarding (factory param) | ✅ (done in T020) |
+| T022 | Verify 24 `test_llm_client.py` tests pass | ✅ |
+| T023 | Add `tests/unit/test_facade.py` | ✅ |
 
-_*T021's factory change (`httpx_client` parameter) was included in T020 to avoid temporarily breaking the 24 respx-based tests. T021 will be a verification-only task._
+---
+
+---
+
+## T021, T022, T023 — Façade tests and verification (Phase E) ✅
+
+**Completed**: 2026-05-10  
+**Status in tasks.md**: All `[X]`  
+**Plan phase**: E — Façade refactor tests
+
+---
+
+### T021 — `httpx_client` forwarding confirmed ✅
+
+Done in T020. The `build_llm_provider` function now has signature:
+
+```python
+def build_llm_provider(
+    config: AppConfig,
+    httpx_client: httpx.Client | None = None,
+) -> LLMProvider:
+```
+
+And the `anthropic` dispatch branch passes it through:
+
+```python
+return AnthropicProvider(
+    settings=config.llm.anthropic,
+    cost_pricing=config.cost.pricing_for(config.llm.anthropic.model),
+    httpx_client=httpx_client,
+)
+```
+
+All 24 `respx`-based injection tests in `test_llm_client.py` pass, confirming the `httpx_client` chain is intact end-to-end: `LLMClient(httpx_client=mock)` → `build_llm_provider(..., httpx_client=mock)` → `AnthropicProvider(httpx_client=mock)` → `anthropic.Anthropic(http_client=mock)`.
+
+---
+
+### T022 — Formal verification ✅
+
+```
+pytest tests/unit/test_llm_client.py -q
+    24 passed  ✅  (FR-013 exception identity, FR-006 public interface)
+
+pytest --tb=no
+    892 passed, 107 skipped, 0 failed  ✅
+```
+
+---
+
+### T023 — `tests/unit/test_facade.py` (11 tests, 4 classes) ✅
+
+**New file**: `tests/unit/test_facade.py`
+
+Tests verify the three behavioral invariants of the façade:
+
+#### `TestConstructorSignature` (3 tests)
+Uses `inspect.signature(LLMClient.__init__)` to verify the parameter list:
+- Names are exactly `['self', 'config', 'cost_pricing', 'httpx_client']`
+- `httpx_client` defaults to `None`
+- `config` and `cost_pricing` are required (no default)
+
+This test will catch any rename refactors immediately, even if types change.
+
+#### `TestFacadeHoldsLLMProvider` (2 tests)
+Constructs a real `LLMClient` and checks:
+- `hasattr(client, '_provider')` — attribute must exist
+- `isinstance(client._provider, LLMProvider)` — must satisfy the `@runtime_checkable` Protocol
+
+The actual type (`AnthropicProvider`) is an implementation detail; callers must only depend on the Protocol.
+
+#### `TestCompleteWithToolDelegation` (3 tests)
+Constructs `LLMClient`, replaces `client._provider` with a `MagicMock`, then:
+- Calls `client.complete_with_tool(...)` with known keyword args
+- Asserts `mock_provider.complete_with_tool.assert_called_once_with(same kwargs)` — no argument transformation allowed
+- Asserts the return value is the mock's return value, unchanged
+- Asserts exceptions propagate through the façade unmodified
+
+#### `TestCompleteTextDelegation` (3 tests)
+Same pattern for `complete_text`.
+
+**Fix during authoring**: Initial `_metadata()` helper used field names `input_tokens`/`output_tokens`/`retry_count` from an older version of `LLMCallMetadata`. The actual fields are `tokens_prompt`, `tokens_response`, `request_id` (with `latency_ms: int`). Fixed before final commit.
+
+---
+
+### Phase 2E — Checkpoint E: PASSED ✅
+
+| Requirement | Verification | Result |
+|---|---|---|
+| `LLMClient` public interface unchanged (FR-006) | `inspect.signature` + 24 pre-existing tests | ✅ |
+| `LLMClient` holds `LLMProvider` (FR-005) | `isinstance(_provider, LLMProvider)` | ✅ |
+| Delegation is pure — no arg transformation (FR-006) | mock assert_called_once_with | ✅ |
+| Exceptions propagate unchanged (FR-013) | mock side_effect + pytest.raises | ✅ |
+| `httpx_client` forwarded end-to-end (SC-008) | 24 `respx`-based tests pass | ✅ |
+| No regressions | 903 passed, 107 skipped, 0 failed | ✅ |
 
 ---
 
