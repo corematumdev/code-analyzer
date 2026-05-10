@@ -1954,9 +1954,171 @@ pytest --tb=no  →  883 passed, 107 skipped, 0 failed ✅ (pure addition)
 | Task | Description | Status |
 |---|---|---|
 | T016 | Create `factory.py` with `build_llm_provider` | ✅ |
-| T017 | Test: unknown provider → `ValueError` | pending |
-| T018 | Test: missing SDK extra → `RuntimeError` | pending |
-| T019 | Test: `import factory` does not eager-load SDK | pending |
+| T017 | Test: unknown provider → `ValueError` | ✅ |
+| T018 | Test: missing SDK extra → `RuntimeError` | ✅ |
+| T019 | Test: `import factory` does not eager-load SDK | ✅ |
+
+---
+
+---
+
+## T017, T018, T019 — Factory unit tests (Phase D) ✅
+
+**Completed**: 2026-05-10  
+**Status in tasks.md**: All `[X]`  
+**Plan phase**: D — Factory tests (FR-005, FR-009, FR-010)
+
+---
+
+### 1. What These Tasks Are and Why They Exist
+
+These three tasks write **all** the unit tests for `factory.py` (created in T016). Together they form Checkpoint D's verification gate: the factory must handle all three execution paths — unknown name, missing SDK, and the happy-path structural properties.
+
+| Task | Path tested |
+|---|---|
+| T017 | `config.llm.provider` not in `_VALID_PROVIDERS` → `ValueError` |
+| T018 | `config.llm.provider = "anthropic"` but SDK not installed → `RuntimeError` |
+| T019 | `import factory.py` must NOT eagerly load the `anthropic` SDK |
+
+All nine tests live in the single new file `tests/unit/test_factory.py`.
+
+---
+
+### 2. What Was Created
+
+**New file**: `tests/unit/test_factory.py` (152 lines, 9 tests across 3 classes)
+
+```
+TestUnknownProvider          (T017 — 4 tests)
+TestMissingSDKExtra          (T018 — 2 tests)
+TestLazyImport               (T019 — 3 tests)
+```
+
+---
+
+### 3. T017 — `TestUnknownProvider` (4 tests)
+
+**Core test** (`test_unknown_provider_raises_valueerror`):
+
+```python
+def _config(provider: str) -> object:
+    return SimpleNamespace(llm=SimpleNamespace(provider=provider), cost=None)
+
+def test_unknown_provider_raises_valueerror(self) -> None:
+    cfg = _config("nonsense")
+    with pytest.raises(ValueError) as exc_info:
+        build_llm_provider(cfg)
+    msg = str(exc_info.value)
+    assert "nonsense" in msg
+    assert "anthropic" in msg
+```
+
+`SimpleNamespace` provides the minimal mock config duck-type: only `config.llm.provider` is accessed by the validation guard. The `cost` attribute is set to `None` because it is never reached (validation fails first).
+
+**Additional coverage**:
+- `test_error_message_lists_sorted_valid_providers` — iterates `sorted(_VALID_PROVIDERS)` and checks each appears in the error message. Future-proofs: if a new provider is added to the set without updating the error path, this test will catch it.
+- `test_empty_string_provider_raises_valueerror` — empty string is not a valid provider.
+- `test_wrong_case_raises_valueerror` — `"Anthropic"` ≠ `"anthropic"` (case-sensitive).
+
+---
+
+### 4. T018 — `TestMissingSDKExtra` (2 tests)
+
+The challenge: in the normal test session `anthropic` is already in `sys.modules` (loaded by `client.py`). A simple `from ... import AnthropicProvider` would succeed from the cache.
+
+**The `sys.modules` sentinel technique**:
+
+```python
+def test_missing_extra_raises_runtimeerror(self, monkeypatch):
+    monkeypatch.setitem(
+        sys.modules,
+        "code_analyzer.llm.providers.anthropic",
+        None,          # ← Python raises ImportError on next `from ... import`
+    )
+    cfg = _config("anthropic")
+    with pytest.raises(RuntimeError) as exc_info:
+        build_llm_provider(cfg)
+
+    msg = str(exc_info.value)
+    assert "anthropic" in msg
+    assert "[anthropic]" in msg
+    assert "pip install" in msg
+    assert "uv add" in msg
+```
+
+Setting a `sys.modules` key to `None` is the standard Python way to block an import: any subsequent `from key import ...` raises `ImportError: import of key halted; None in sys.modules`. `monkeypatch.setitem` ensures the original value is restored after the test.
+
+**Why four assertions on the message** (Principle X: error transparency):
+- `"anthropic"` — names the provider that failed
+- `"[anthropic]"` — names the `pyproject.toml` extras key to install
+- `"pip install"` — gives the `pip` install command
+- `"uv add"` — gives the `uv` install command (project's package manager)
+
+**Second test** (`test_runtimeerror_is_chained_from_importerror`): checks `exc_info.value.__cause__` is not None and is an `ImportError`. This confirms the factory uses `raise RuntimeError(...) from exc` (not a bare `raise RuntimeError(...)` which would lose the original traceback).
+
+---
+
+### 5. T019 — `TestLazyImport` (3 tests)
+
+**The isolation problem**: In the running test session, `sys.modules` already contains `anthropic` (loaded by `client.py`). We cannot meaningfully test "does importing `factory.py` cause `anthropic` to load?" in-process.
+
+**The solution — subprocess isolation**:
+
+```python
+def test_factory_module_does_not_import_anthropic_at_top(self):
+    src_dir = Path(__file__).parent.parent.parent / "src"
+    factory_path = src_dir / "code_analyzer" / "llm" / "factory.py"
+
+    isolation_code = textwrap.dedent(f"""\
+        import importlib.util, sys
+        spec = importlib.util.spec_from_file_location(
+            "factory_isolated",
+            {str(factory_path)!r},
+            submodule_search_locations=[],
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        sdk_keys = [k for k in sys.modules if k == "anthropic" or k.startswith("anthropic.")]
+        if sdk_keys:
+            raise SystemExit(1)
+        print("OK: anthropic not in sys.modules after loading factory.py")
+    """)
+
+    result = subprocess.run([sys.executable, "-c", isolation_code], ...)
+    assert result.returncode == 0
+    assert "OK:" in result.stdout
+```
+
+Why `spec_from_file_location` instead of `import code_analyzer.llm.factory`?
+
+`import code_analyzer.llm.factory` in a subprocess would trigger `code_analyzer.llm.__init__`, which imports `LLMClient`, which imports `AnthropicProvider`, which has `import anthropic` at the top. `spec_from_file_location` loads ONLY `factory.py`'s bytecode — no package `__init__` runs. This isolates the factory module's own namespace from the package initialization chain. (The package chain is a T014 temporary state; T020 will remove `AnthropicProvider` from `client.py`'s top-level imports.)
+
+**Other two tests in `TestLazyImport`**:
+- `test_valid_providers_is_frozenset` — `_VALID_PROVIDERS` must be a `frozenset` (immutable; production code cannot mutate it at runtime).
+- `test_valid_providers_contains_anthropic` — confirms the initial closed set.
+
+---
+
+### 6. Verification Results
+
+```
+pytest tests/unit/test_factory.py -v
+    TestUnknownProvider::test_unknown_provider_raises_valueerror         PASSED
+    TestUnknownProvider::test_error_message_lists_sorted_valid_providers PASSED
+    TestUnknownProvider::test_empty_string_provider_raises_valueerror    PASSED
+    TestUnknownProvider::test_wrong_case_raises_valueerror               PASSED
+    TestMissingSDKExtra::test_missing_extra_raises_runtimeerror          PASSED
+    TestMissingSDKExtra::test_runtimeerror_is_chained_from_importerror   PASSED
+    TestLazyImport::test_factory_module_does_not_import_anthropic_at_top PASSED
+    TestLazyImport::test_valid_providers_is_frozenset                    PASSED
+    TestLazyImport::test_valid_providers_contains_anthropic              PASSED
+    9 passed in 0.05s
+
+pytest --tb=no  →  892 passed, 107 skipped, 0 failed ✅  (+9 from baseline 883)
+```
+
+**Checkpoint D: PASSED** — factory works for all three paths; lazy imports verified.
 
 ---
 
