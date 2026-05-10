@@ -45,14 +45,25 @@ class AnthropicSettings(BaseModel):
 
 
 class LLMConfig(BaseModel):
-    """Anthropic LLM settings."""
+    """LLM provider selection plus provider-neutral controls.
 
-    model: str = "claude-sonnet-4-5"
+    The ``provider`` field selects the implementation produced by
+    ``build_llm_provider(config)``.  Provider-specific fields live in
+    ``[llm.<provider>]`` sub-tables; for Anthropic this is ``anthropic``.
+
+    ``temperature`` is provider-neutral (Constitution Principle V — all
+    providers MUST be called with ``temperature=0.0`` for reproducibility).
+    It stays at this level, NOT inside ``AnthropicSettings``.
+
+    Legacy configs that place ``model`` / ``max_tokens`` / ``api_key_env``
+    at this level are migrated by the ``_migrate_legacy_fields`` validator
+    added in T026 (FR-015).
+    """
+
+    provider: str = "anthropic"
     # Constitution Principle V: temperature MUST be 0.0 for reproducibility.
     temperature: float = 0.0
-    max_tokens: int = 4096
-    # Name of the env var that holds the Anthropic API key (not the key itself).
-    api_key_env: str = "ANTHROPIC_API_KEY"
+    anthropic: AnthropicSettings = Field(default_factory=AnthropicSettings)
 
 
 class Neo4jConfig(BaseModel):

@@ -2523,5 +2523,112 @@ pytest --tb=no  →  903 passed, 107 skipped, 0 failed  ✅ (purely additive)
 
 ---
 
+---
+
+## T025 — Restructure `LLMConfig` (add `provider` + `anthropic`, remove flat fields) ✅
+
+**Completed**: 2026-05-10  
+**Status in tasks.md**: `[X]`  
+**Plan phase**: F — Config schema (FR-007, FR-015)
+
+---
+
+### 1. What This Task Does and Why
+
+T025 performs the structural change to `LLMConfig` that T024 prepared for. The three provider-specific flat fields (`model`, `max_tokens`, `api_key_env`) are removed from `LLMConfig` and replaced by two new fields: `provider` (selects the implementation) and `anthropic` (the `AnthropicSettings` sub-model holding those fields).
+
+A companion update to `LLMClient`'s bridge in `client.py` is included because without it the 24 existing `test_llm_client.py` tests would immediately fail: `AnthropicProvider.__init__` accesses `settings.model` and `settings.api_key_env`, which no longer exist on the flat `LLMConfig`.
+
+---
+
+### 2. Files Modified
+
+#### `src/code_analyzer/config.py` — `LLMConfig`
+
+**Before (T024 state)**:
+```python
+class LLMConfig(BaseModel):
+    model: str = "claude-sonnet-4-5"
+    temperature: float = 0.0
+    max_tokens: int = 4096
+    api_key_env: str = "ANTHROPIC_API_KEY"
+```
+
+**After (T025 state)**:
+```python
+class LLMConfig(BaseModel):
+    provider: str = "anthropic"
+    temperature: float = 0.0            # stays here — provider-neutral (Principle V)
+    anthropic: AnthropicSettings = Field(default_factory=AnthropicSettings)
+```
+
+`temperature` stays at the `LLMConfig` level, NOT inside `AnthropicSettings`. Every provider must be called with `temperature=0.0` for reproducibility.
+
+#### `src/code_analyzer/llm/client.py` — bridge update
+
+The `SimpleNamespace` adapter was passing `anthropic=config` (the whole `LLMConfig`). After T025 the flat fields no longer exist on `LLMConfig`, so `AnthropicProvider` would fail accessing `settings.model`. Updated to `anthropic=config.anthropic`:
+
+```python
+# Before T025 bridge:
+anthropic=config,           # LLMConfig duck-typed as AnthropicSettings
+
+# After T025 bridge:
+anthropic=config.anthropic, # real AnthropicSettings sub-model
+```
+
+Also removed the `getattr(config, "provider", "anthropic")` fallback — `config.provider` is always present now:
+
+```python
+# Before:
+provider=getattr(config, "provider", "anthropic"),
+
+# After:
+provider=config.provider,
+```
+
+---
+
+### 3. Why Tests Still Pass Despite Removing Flat Fields
+
+Existing tests construct `LLMConfig(model="claude-sonnet-4-5", api_key_env="ANTHROPIC_API_KEY")`. After T025 removes those fields from `LLMConfig`, Pydantic v2's default behavior (`extra='ignore'`) **silently drops** the unknown keyword arguments. The result is `LLMConfig(provider="anthropic", temperature=0.0, anthropic=AnthropicSettings())` — and since the test's `model="claude-sonnet-4-5"` happens to match the `AnthropicSettings` default, all assertions still hold.
+
+This is the "lucky coincidence" that lets the test suite pass right now. **T026's migration validator** formalizes this — it will explicitly hoist any legacy top-level values into `config.anthropic` so the behavior is correct and intentional, not coincidental.
+
+---
+
+### 4. New Config Shape
+
+```
+[llm]
+provider = "anthropic"         # new — selects factory dispatch
+temperature = 0.0              # stays here (Principle V)
+
+[llm.anthropic]
+model = "claude-sonnet-4-5"    # moved from [llm] to [llm.anthropic]
+max_tokens = 4096              # moved
+api_key_env = "ANTHROPIC_API_KEY"  # moved
+```
+
+Pre-refactor `config.toml` files that still have `model = ...` at `[llm]` will have those values silently dropped until T026's validator is in place.
+
+---
+
+### 5. Verification Results
+
+```
+LLMConfig()  →  provider='anthropic', temperature=0.0,
+                anthropic=AnthropicSettings(model='claude-sonnet-4-5',
+                max_tokens=4096, api_key_env='ANTHROPIC_API_KEY')  ✅
+
+Flat fields removed: not hasattr(c, 'model'), 'max_tokens', 'api_key_env'  ✅
+
+pytest tests/unit/test_llm_client.py  →  24 passed  ✅
+pytest tests/unit/test_factory.py      →   9 passed  ✅
+pytest tests/unit/test_facade.py       →  11 passed  ✅
+pytest --tb=no  →  903 passed, 107 skipped, 0 failed  ✅
+```
+
+---
+
 _Document last updated: 2026-05-10_  
 _Feature 002 · Plan phases A–F · Only completed tasks are documented here_

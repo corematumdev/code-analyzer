@@ -69,20 +69,19 @@ class LLMClient:
     ) -> None:
         from code_analyzer.llm.factory import build_llm_provider
 
-        # Bridge: LLMClient receives a flat LLMConfig but the factory expects
-        # an AppConfig-shaped object.  We build a minimal namespace that the
+        # Bridge: LLMClient receives LLMConfig but the factory expects an
+        # AppConfig-shaped object.  We build a minimal namespace that the
         # factory can traverse without requiring a real AppConfig.
         #
-        # config.llm.provider: read from the LLMConfig field if already present
-        #   (post-T025) or default to "anthropic" (pre-T025 bridge).
-        # config.llm.anthropic: the LLMConfig itself — shares model / api_key_env
-        #   / max_tokens fields with AnthropicSettings (T014/T029 duck-type bridge).
-        # config.cost.pricing_for: lambda that returns the already-computed
-        #   cost_pricing; the factory calls this with the model name as argument.
+        # config.provider: str field added in T025; always present now.
+        # config.anthropic: AnthropicSettings sub-model added in T025;
+        #   contains model / max_tokens / api_key_env.
+        # config.cost.pricing_for: lambda returning the already-computed
+        #   cost_pricing; the factory calls it with the model name.
         _view = SimpleNamespace(
             llm=SimpleNamespace(
-                provider=getattr(config, "provider", "anthropic"),
-                anthropic=config,
+                provider=config.provider,
+                anthropic=config.anthropic,
             ),
             cost=SimpleNamespace(
                 pricing_for=lambda _model: cost_pricing,
