@@ -539,5 +539,97 @@ checkpoint's formal confirmation step).
 
 ---
 
+---
+
+## T008 — Phase 2A Formal Verification Gate ✅
+
+**Completed**: 2026-05-10  
+**Status in tasks.md**: `[X]`  
+**Plan phase**: A — Type relocation (FR-004) — checkpoint gate
+
+---
+
+### 1. What This Task Is and Why It Exists
+
+T008 is a **verification-only task** — no source files were modified. Its
+purpose is to serve as the formal gate for Checkpoint A. The tasks.md contract
+states:
+
+> *"No test source-file edits allowed; this verifies the relocation preserved
+> import paths."*
+
+The discipline of a dedicated verification task (rather than running tests
+inline as part of T005–T007) provides:
+
+1. A clear "did we break anything?" moment before moving on to the next
+   sub-phase (B: `LLMProvider` Protocol)
+2. A commit that records the checkpoint was formally passed — not just that
+   the code was written
+3. A future `git bisect` anchor: if a regression is ever found, this commit
+   is the known-good state after Phase 2A
+
+---
+
+### 2. What Was Run (No Source Changes)
+
+#### Step 1 — 24 pre-existing LLM client tests
+
+```
+uv run pytest tests/unit/test_llm_client.py -q
+```
+
+Result:
+```
+........................                                                 [100%]
+24 passed in 0.91s
+```
+
+All 24 tests pass without any modification to the test file. This confirms
+that `test_llm_client.py`'s import statements — which use
+`from code_analyzer.llm.client import LLMCallMetadata, LLMError, …` — continue
+to work after T006 replaced the class definitions with re-exports.
+
+#### Step 2 — Full 980-test suite
+
+```
+uv run pytest --tb=no
+```
+
+Result:
+```
+873 passed, 107 skipped, 483 warnings in 4.42s
+```
+
+**Exactly matches the T003 baseline** (873 passed, 107 skipped, 0 failed).
+The 107 skipped tests are all infrastructure-gated (Neo4j not running locally),
+unchanged from the baseline.
+
+---
+
+### 3. Checkpoint A — Formally PASSED ✅
+
+| Condition | Task | Status |
+|---|---|---|
+| `LLMCallMetadata` + 7 exceptions defined in `llm/types.py` | T005 | ✅ |
+| `client.py` re-exports from `types.py`; original definitions deleted | T006 | ✅ |
+| `llm/__init__.py` re-exports all 9 public names; `__all__` set | T007 | ✅ |
+| All three import paths resolve to same Python objects | T006/T007 | ✅ |
+| 24 pre-existing `test_llm_client.py` tests pass unmodified | **T008** | ✅ |
+| Full 980-test suite: 873 passed, 107 skipped, **0 failed** | **T008** | ✅ |
+| No test source files edited during Phase 2A | T005–T008 | ✅ |
+
+**SC-001 partial satisfaction**: SC-001 requires "980-test suite passes" at
+multiple checkpoints. T008 is the first formal SC-001 check. Result: PASS.
+
+---
+
+### 4. What's Next
+
+Phase 2B begins with T009: create `src/code_analyzer/llm/provider.py` defining
+the `LLMProvider` `@runtime_checkable` Protocol. This is the first
+*additive* step — no existing code is modified.
+
+---
+
 _Document last updated: 2026-05-10_  
 _Feature 002 · Phase 2 · Only completed tasks are documented here_
