@@ -1801,5 +1801,164 @@ import the SDK directly."*
 
 ---
 
+---
+
+## T016 — Create `llm/factory.py` with `build_llm_provider` ✅
+
+**Completed**: 2026-05-10  
+**Status in tasks.md**: `[X]`  
+**Plan phase**: D — Factory (FR-005, FR-010, FR-012)
+
+---
+
+### 1. What This Task Is and Why It Exists
+
+T016 creates the **single dispatch point** for LLM provider construction
+(Constitution Principle VIII, FR-005). After Phase 2D, all production code
+that needs an `LLMProvider` will go through `build_llm_provider(config)` —
+which is the only module allowed to import concrete provider classes.
+
+This mirrors the existing `graph/factory.py` shape exactly:
+- `_VALID_BACKENDS = frozenset(…)` → `_VALID_PROVIDERS = frozenset({"anthropic"})`
+- `build_graph_store(config, backend)` → `build_llm_provider(config)`
+- Lazy imports inside each dispatch branch
+- Loud, named error messages on both failure paths
+
+T016 is purely additive — one new file, no existing files modified.
+
+---
+
+### 2. What Was Created
+
+**New file**: `src/code_analyzer/llm/factory.py` (75 lines)
+
+```python
+from __future__ import annotations
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from code_analyzer.config import AppConfig
+    from code_analyzer.llm.provider import LLMProvider
+
+_VALID_PROVIDERS = frozenset({"anthropic"})
+
+
+def build_llm_provider(config: AppConfig) -> LLMProvider:
+    name = config.llm.provider
+    if name not in _VALID_PROVIDERS:
+        msg = (
+            f"Unknown LLM provider {name!r}. "
+            f"Valid values are: {', '.join(sorted(_VALID_PROVIDERS))}"
+        )
+        raise ValueError(msg)
+
+    if name == "anthropic":
+        try:
+            from code_analyzer.llm.providers.anthropic import AnthropicProvider
+        except ImportError as exc:
+            raise RuntimeError(
+                "Provider 'anthropic' is configured (via [llm].provider) but "
+                "the 'anthropic' Python package is not installed. Install "
+                "with: pip install 'code-analyzer[anthropic]' "
+                "(or: uv add 'code-analyzer[anthropic]')."
+            ) from exc
+
+        return AnthropicProvider(
+            settings=config.llm.anthropic,
+            cost_pricing=config.cost.pricing_for(config.llm.anthropic.model),
+        )
+
+    raise AssertionError(f"unreachable: provider {name!r} passed validation")
+```
+
+**Zero module-level imports of concrete classes.** The only top-level imports
+are `__future__` and `TYPE_CHECKING`-guarded type stubs. The `AnthropicProvider`
+import lives inside the `if name == "anthropic":` branch (FR-009, R0.3).
+
+---
+
+### 3. Design Decisions
+
+#### The lazy-import technique (R0.3)
+
+```
+import code_analyzer.llm.factory   ← does NOT import anthropic
+  ↓ only when build_llm_provider(config) is called with provider="anthropic"
+    from code_analyzer.llm.providers.anthropic import AnthropicProvider
+      ↓
+      import anthropic  ← SDK loaded only now
+```
+
+This means installing the package WITHOUT the `[anthropic]` extra still works
+for every non-Anthropic code path. The `RuntimeError` (chained from
+`ImportError`) provides a clear, actionable install message.
+
+#### Why no `httpx_client` parameter in the factory
+
+The factory constructs `AnthropicProvider(settings=..., cost_pricing=...)` without
+`httpx_client`. Only the `LLMClient` façade forwards `httpx_client` — because
+only test code injects it, and test code constructs `LLMClient`, not the factory
+directly. The factory is for production construction.
+
+#### The `config.llm.provider` / `config.llm.anthropic` fields
+
+These fields (`provider`, `anthropic`) don't exist on `LLMConfig` yet — they
+are added in Phase F (T024, T029). The factory is written to its final shape
+now so T017–T019 tests can be written against it using mock configs. T020 wires
+the production call, by which time Phase F will have landed.
+
+#### The `AssertionError` unreachable guard
+
+After the `if name not in _VALID_PROVIDERS` check, we know `name` is in the
+closed set. After `if name == "anthropic": return ...`, any remaining code is
+logically unreachable while the set is `{"anthropic"}`. The guard documents
+this intent and surfaces bugs immediately if the set ever grows without adding
+a corresponding branch.
+
+---
+
+### 4. Note on the T019 Lazy-Import Check
+
+The lazy-import property of `factory.py` itself is confirmed by checking
+`vars(factory_module)` — no `anthropic` key present.
+
+However, the full test `pytest --tb=no` run shows `anthropic` IS in
+`sys.modules`. This is expected: `code_analyzer.llm.__init__` → `client.py`
+→ `providers/anthropic.py` → `import anthropic` (top-level in that file,
+correctly so). This is the T014 temporary state where `client.py` still imports
+`AnthropicProvider` directly at module level. T020 resolves this: `client.py`
+will call `build_llm_provider(config)` instead, breaking the eager chain.
+
+T019's test uses `subprocess.run(...)` for isolation — it spawns a fresh Python
+process that only loads `factory.py` and checks `sys.modules`. This is the
+correct approach and is unaffected by the current `client.py` state.
+
+---
+
+### 5. Verification Results
+
+```
+# factory.py namespace check (isolation via importlib.util.spec_from_file_location)
+anthropic NOT in factory.py namespace (lazy import confirmed): OK
+_VALID_PROVIDERS = frozenset({"anthropic"}): OK
+build_llm_provider callable: OK
+ValueError for unknown provider "nonsense" (message contains "nonsense", "anthropic"): OK
+
+pytest --tb=no  →  883 passed, 107 skipped, 0 failed ✅ (pure addition)
+```
+
+---
+
+### 6. Phase 2D Status
+
+| Task | Description | Status |
+|---|---|---|
+| T016 | Create `factory.py` with `build_llm_provider` | ✅ |
+| T017 | Test: unknown provider → `ValueError` | pending |
+| T018 | Test: missing SDK extra → `RuntimeError` | pending |
+| T019 | Test: `import factory` does not eager-load SDK | pending |
+
+---
+
 _Document last updated: 2026-05-10_  
 _Feature 002 · Phase 2 · Only completed tasks are documented here_
