@@ -670,6 +670,67 @@ Key architectural properties the Protocol enforces:
 
 ---
 
+### 1a. Architecture Diagram
+
+#### Before T009 — hardwired to Anthropic
+
+```
+┌──────────────────────────────────────────────────────────────────┐
+│  Pipeline code (enricher / auditor / synthesizer)                │
+│                                                                  │
+│         LLMClient(config=config.llm)  ◄── only option           │
+│               │                                                  │
+│               │  import anthropic  ◄── hardwired                 │
+│               ▼                                                  │
+│         Anthropic API                                            │
+└──────────────────────────────────────────────────────────────────┘
+```
+
+#### After T009 — Protocol boundary in place
+
+```
+┌──────────────────────────────────────────────────────────────────┐
+│  Pipeline code (enricher / auditor / synthesizer)                │
+│                                                                  │
+│        LLMClient (façade)  ──────────────────────────────────┐  │
+│               │                                              │  │
+│               │ satisfies                                    │  │
+│               ▼                                              │  │
+│  ┌────────────────────────┐                                  │  │
+│  │   «Protocol»           │  ← defined in provider.py       │  │
+│  │   LLMProvider          │    (no SDK imports)              │  │
+│  │                        │                                  │  │
+│  │  + complete_with_tool  │                                  │  │
+│  │  + complete_text       │                                  │  │
+│  └────────────┬───────────┘                                  │  │
+│               │                                              │  │
+│    ┌──────────┼──────────────────────────┐                   │  │
+│    │          │          │               │                   │  │
+│    ▼          ▼          ▼               ▼                   │  │
+│  Anthropic  Fidelity   OpenAI        EchoProvider            │  │
+│  Provider   Provider   Provider      (test only)             │  │
+│  (T011-14)  (future)   (future)      (T046)                  │  │
+│    │                                                         │  │
+│    │  import anthropic ← only here                          │  │
+│    ▼                                                         │  │
+│  Anthropic API                                               │  │
+└──────────────────────────────────────────────────────────────┘
+```
+
+#### What the diagram shows
+
+| Layer | File | Role |
+|---|---|---|
+| **Pipeline code** | `enricher.py`, `auditor.py`, `synthesizer.py` | Calls `LLMClient` — unchanged from MVP |
+| **Façade** | `llm/client.py` | Wraps a provider; pipeline code never talks directly to a provider |
+| **Protocol** | `llm/provider.py` ← *this task* | The pluggable contract; no SDK types |
+| **Concrete providers** | `llm/providers/anthropic.py` (T011–T014); future files for Fidelity/OpenAI | One per LLM backend; only place that imports its vendor SDK |
+| **Test double** | `tests/_fixtures/echo_provider.py` (T046) | Satisfies Protocol with no I/O; used in unit tests |
+
+**The key insight**: the Protocol is the boundary line. Anything above it (pipeline code, façade) is SDK-agnostic. Anything below it (concrete providers) is SDK-specific but invisible to the rest of the system.
+
+---
+
 ### 2. What Was Created
 
 **New file**: `src/code_analyzer/llm/provider.py`
