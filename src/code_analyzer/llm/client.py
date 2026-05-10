@@ -8,14 +8,16 @@ Public method signatures and constructor parameters are **unchanged** from the
 pre-refactor version — every existing caller continues to work without
 modification (FR-006, SC-001, SC-007).
 
-T014 state: ``LLMClient.__init__`` constructs ``AnthropicProvider`` directly
-(``from code_analyzer.llm.providers.anthropic import AnthropicProvider``).
-T020 will replace this direct construction with factory-based construction
-(``build_llm_provider(config)``).
+T020 state: ``LLMClient.__init__`` constructs the provider via
+``build_llm_provider`` using an ``AppConfig``-shaped namespace that bridges the
+``LLMConfig`` it receives.  The top-level ``import anthropic`` path that existed
+in T014 (via ``AnthropicProvider`` import in this file) is now gone — the SDK
+is loaded lazily inside the factory only when the function is actually called.
 """
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from pydantic import BaseModel
@@ -32,7 +34,6 @@ from code_analyzer.llm.types import (  # noqa: F401  (intentional re-exports)
     LLMSchemaValidationError,
     LLMUnexpectedError,
 )
-from code_analyzer.llm.providers.anthropic import AnthropicProvider
 
 if TYPE_CHECKING:
     import httpx
@@ -46,16 +47,18 @@ T = TypeVar("T", bound=BaseModel)
 class LLMClient:
     """Backward-compatible façade over an LLMProvider instance.
 
+    Constructs the provider via ``build_llm_provider`` using a minimal
+    ``AppConfig``-shaped namespace bridged from the ``LLMConfig`` it receives.
+
     Args:
         config: ``LLMConfig`` containing model name, max_tokens, api_key_env.
-            Passed directly as the ``settings`` argument to ``AnthropicProvider``
-            (both share the same field names in T014; T029 introduces the
-            dedicated ``AnthropicSettings`` sub-model and T020 switches
-            construction to the factory).
+            Used as the ``anthropic`` sub-settings for ``AnthropicProvider``
+            (duck-typing bridge; T029 introduces the dedicated
+            ``AnthropicSettings`` sub-model).
         cost_pricing: ``CostPricing`` used to compute ``cost_usd`` in metadata.
         httpx_client: Optional ``httpx.Client`` to inject for testing.  Forwarded
-            to ``AnthropicProvider`` unchanged — all existing ``respx``-based
-            tests continue to work (FR-003, SC-008).
+            through the factory to ``AnthropicProvider`` — all existing
+            ``respx``-based tests continue to work (FR-003, SC-008).
     """
 
     def __init__(
@@ -64,12 +67,28 @@ class LLMClient:
         cost_pricing: CostPricing,
         httpx_client: httpx.Client | None = None,
     ) -> None:
-        # T014: construct provider directly; T020 will switch to factory.
-        self._provider: LLMProvider = AnthropicProvider(
-            settings=config,
-            cost_pricing=cost_pricing,
-            httpx_client=httpx_client,
+        from code_analyzer.llm.factory import build_llm_provider
+
+        # Bridge: LLMClient receives a flat LLMConfig but the factory expects
+        # an AppConfig-shaped object.  We build a minimal namespace that the
+        # factory can traverse without requiring a real AppConfig.
+        #
+        # config.llm.provider: read from the LLMConfig field if already present
+        #   (post-T025) or default to "anthropic" (pre-T025 bridge).
+        # config.llm.anthropic: the LLMConfig itself — shares model / api_key_env
+        #   / max_tokens fields with AnthropicSettings (T014/T029 duck-type bridge).
+        # config.cost.pricing_for: lambda that returns the already-computed
+        #   cost_pricing; the factory calls this with the model name as argument.
+        _view = SimpleNamespace(
+            llm=SimpleNamespace(
+                provider=getattr(config, "provider", "anthropic"),
+                anthropic=config,
+            ),
+            cost=SimpleNamespace(
+                pricing_for=lambda _model: cost_pricing,
+            ),
         )
+        self._provider: LLMProvider = build_llm_provider(_view, httpx_client=httpx_client)
 
     # ------------------------------------------------------------------
     # Public API — delegates to self._provider

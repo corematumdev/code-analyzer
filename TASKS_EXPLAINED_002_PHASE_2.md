@@ -2215,5 +2215,141 @@ pytest --tb=no  →  892 passed, 107 skipped, 0 failed ✅  (+9 from baseline 88
 
 ---
 
+---
+
+## T020 — Slim `LLMClient` to factory-based façade ✅
+
+**Completed**: 2026-05-10  
+**Status in tasks.md**: `[X]`  
+**Plan phase**: E — Façade refactor (FR-006, FR-013)
+
+---
+
+### 1. What This Task Does and Why
+
+T020 completes the architectural loop opened in T011–T014:
+
+- **Before T020**: `client.py` imports `AnthropicProvider` at the top level → every time `code_analyzer.llm` is loaded, the `anthropic` SDK is eagerly pulled into `sys.modules`.
+- **After T020**: `client.py` imports nothing vendor-specific. The SDK is loaded lazily inside the factory, only when `build_llm_provider` is actually called with `provider="anthropic"`.
+
+The public interface of `LLMClient` is **completely unchanged** (FR-006, SC-001) — same constructor signature, same method signatures, same exceptions, same metadata. Every existing caller continues to work without any modification.
+
+---
+
+### 2. Files Modified
+
+| File | Change |
+|---|---|
+| `src/code_analyzer/llm/factory.py` | Added `httpx_client` parameter; forwards to `AnthropicProvider` |
+| `src/code_analyzer/llm/client.py` | Removed top-level `AnthropicProvider` import; `__init__` now uses factory via `SimpleNamespace` adapter |
+
+**Note on T021**: The spec separates "switch to factory" (T020) and "add `httpx_client` to factory" (T021). In practice T020 cannot break the 24 existing `respx`-based tests, which all inject `httpx_client`. The two changes are atomically coupled, so the `httpx_client` factory parameter (T021's scope) is included here. T021 will be a verification-only step.
+
+---
+
+### 3. Diagrams
+
+#### Before T020 — Eager SDK load chain
+
+```mermaid
+flowchart LR
+    PKG["code_analyzer.llm\n__init__.py"]
+    CLIENT["client.py\nmodule level"]
+    ANTH["providers/anthropic.py\nmodule level"]
+    SDK["import anthropic\n❌ eager on package load"]
+
+    PKG -->|"from .client import LLMClient"| CLIENT
+    CLIENT -->|"from .providers.anthropic\nimport AnthropicProvider"| ANTH
+    ANTH -->|"import anthropic"| SDK
+
+    style SDK fill:#fdd,stroke:#c00
+```
+
+#### After T020 — Lazy SDK load chain
+
+```mermaid
+flowchart LR
+    PKG["code_analyzer.llm\n__init__.py"]
+    CLIENT["client.py\nmodule level\n(no SDK import)"]
+    FACTORY["factory.py\nbuild_llm_provider()"]
+    ANTH["providers/anthropic.py"]
+    SDK["import anthropic\n✅ lazy on first call"]
+
+    PKG -->|"from .client import LLMClient"| CLIENT
+    CLIENT -->|"build_llm_provider()\ninside __init__ body"| FACTORY
+    FACTORY -->|"lazy: from ...anthropic\nimport AnthropicProvider"| ANTH
+    ANTH -->|"import anthropic\n(only when called)"| SDK
+
+    style SDK fill:#dfd,stroke:#090
+    style FACTORY fill:#e8f0fe,stroke:#36c
+```
+
+#### The `SimpleNamespace` bridge (LLMConfig → factory)
+
+```mermaid
+flowchart TD
+    LLMCLIENT["LLMClient.__init__\n(config: LLMConfig,\n cost_pricing: CostPricing,\n httpx_client: ... | None)"]
+    BRIDGE["SimpleNamespace bridge\n━━━━━━━━━━━━━━━━━━━━━━━\nllm.provider = getattr(config, 'provider', 'anthropic')\nllm.anthropic = config  ← LLMConfig duck-types AnthropicSettings\ncost.pricing_for = lambda _model: cost_pricing"]
+    FACTORY["build_llm_provider(view, httpx_client)"]
+    ANTHROPIC["AnthropicProvider(\n  settings=view.llm.anthropic,\n  cost_pricing=view.cost.pricing_for(model),\n  httpx_client=httpx_client\n)"]
+
+    LLMCLIENT --> BRIDGE
+    BRIDGE --> FACTORY
+    FACTORY --> ANTHROPIC
+
+    style BRIDGE fill:#fff8e1,stroke:#f90
+    style FACTORY fill:#e8f0fe,stroke:#36c
+```
+
+**Why `SimpleNamespace`?** The factory was designed to consume a full `AppConfig` (Phase F, T024–T029 will add the `provider` field and `AnthropicSettings` sub-model). `LLMClient` only receives the `LLMConfig` sub-section. The `SimpleNamespace` builds the minimal shape the factory needs without requiring a real `AppConfig` — a clean duck-typing bridge that will be retired in Phase F.
+
+**Why `getattr(config, "provider", "anthropic")`?** After T025 adds `provider: str = "anthropic"` to `LLMConfig`, the bridge will read it dynamically. Until then, it defaults to `"anthropic"` so the factory dispatches correctly. This is a two-line change in T025.
+
+**Why `lambda _model: cost_pricing`?** The factory calls `config.cost.pricing_for(model)` to do a model-name lookup. `LLMClient` already has the `CostPricing` object pre-computed by its caller. The lambda returns it directly, bypassing the lookup (which would need the full `CostConfig` registry). This is correct because the `cost_pricing` passed in already corresponds to the active model.
+
+---
+
+### 4. SDK Boundary — Before/After
+
+```
+Before T020:  grep "import anthropic" src/code_analyzer/llm/client.py
+→  from code_analyzer.llm.providers.anthropic import AnthropicProvider  # indirect
+
+After T020:   grep "import anthropic" src/code_analyzer/llm/client.py
+→  (no matches — only comment text and string literals)
+```
+
+Only `src/code_analyzer/llm/providers/anthropic.py` now contains `import anthropic`. The entire `llm/` package tree can be imported without touching the SDK until a real call is made.
+
+---
+
+### 5. Verification Results
+
+```
+pytest tests/unit/test_llm_client.py -v
+    24 passed in 1.19s  ✅  (all pre-refactor tests pass unchanged — FR-013, SC-001)
+
+pytest tests/unit/test_factory.py
+    9 passed  ✅  (factory tests unchanged — httpx_client param is backward-compat)
+
+pytest --tb=no
+    892 passed, 107 skipped, 0 failed  ✅  (no regressions; same baseline as T019)
+```
+
+---
+
+### 6. Phase 2E Status
+
+| Task | Description | Status |
+|---|---|---|
+| T020 | Slim `LLMClient` to factory façade; add `httpx_client` to factory | ✅ |
+| T021 | Wire `httpx_client` forwarding (factory param) | see note* |
+| T022 | Verify 24 `test_llm_client.py` tests pass | pending |
+| T023 | Add `tests/unit/test_facade.py` | pending |
+
+_*T021's factory change (`httpx_client` parameter) was included in T020 to avoid temporarily breaking the 24 respx-based tests. T021 will be a verification-only task._
+
+---
+
 _Document last updated: 2026-05-10_  
 _Feature 002 · Phase 2 · Only completed tasks are documented here_

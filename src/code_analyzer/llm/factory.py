@@ -16,6 +16,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    import httpx
+
     from code_analyzer.config import AppConfig
     from code_analyzer.llm.provider import LLMProvider
 
@@ -27,11 +29,20 @@ if TYPE_CHECKING:
 _VALID_PROVIDERS = frozenset({"anthropic"})
 
 
-def build_llm_provider(config: AppConfig) -> LLMProvider:
+def build_llm_provider(
+    config: AppConfig,
+    httpx_client: httpx.Client | None = None,
+) -> LLMProvider:
     """Construct the LLMProvider selected by ``config.llm.provider``.
 
     Args:
-        config: Loaded :class:`~code_analyzer.config.AppConfig`.
+        config: Loaded :class:`~code_analyzer.config.AppConfig` (or an
+            ``AppConfig``-shaped namespace accepted by the façade bridge).
+        httpx_client: Optional ``httpx.Client`` to inject for testing.
+            Forwarded to providers that support it (currently only
+            ``AnthropicProvider``); silently ignored for future providers
+            that don't declare the parameter.  Production callers pass
+            ``None`` (default).
 
     Returns:
         An :class:`~code_analyzer.llm.provider.LLMProvider` implementation
@@ -71,6 +82,7 @@ def build_llm_provider(config: AppConfig) -> LLMProvider:
         return AnthropicProvider(
             settings=config.llm.anthropic,
             cost_pricing=config.cost.pricing_for(config.llm.anthropic.model),
+            httpx_client=httpx_client,
         )
 
     # Each new provider added in Feature 003 onward extends this block.
