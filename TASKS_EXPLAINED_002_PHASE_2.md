@@ -1404,5 +1404,182 @@ pytest --tb=no  →  883 passed, 107 skipped, 0 failed ✅ (baseline unchanged)
 
 ---
 
+---
+
+## T014 — Wire `AnthropicProvider.__init__`; Rewrite `LLMClient` as Pure Delegation Façade ✅
+
+**Completed**: 2026-05-10  
+**Status in tasks.md**: `[X]`  
+**Plan phase**: C — `AnthropicProvider` extraction (FR-002, FR-003)
+
+---
+
+### 1. What This Task Is and Why It Exists
+
+T014 is the **cut-over** task — the moment the live call path through
+`LLMClient` switches from running directly in `client.py` to running through
+`AnthropicProvider`. Before T014, `client.py` still had all the logic. After
+T014, `client.py` is a 110-line file with no Anthropic SDK dependency.
+
+Two things happen:
+
+1. **`AnthropicProvider.__init__` gets its real body** — the constructor that
+   creates the `anthropic.Anthropic` SDK client is no longer a stub.
+
+2. **`LLMClient` is rewritten** as a pure delegation façade:
+   - `__init__` creates an `AnthropicProvider` and stores it as `self._provider`
+   - `complete_with_tool` and `complete_text` delegate to `self._provider`
+   - All private methods, free helpers, logging imports, SDK imports are removed
+
+---
+
+### 2. What Changed
+
+#### `src/code_analyzer/llm/providers/anthropic.py` — `__init__` wired
+
+The `NotImplementedError` stub replaced with the real body (verbatim from
+the pre-refactor `LLMClient.__init__`, with `config` → `settings`):
+
+```python
+def __init__(
+    self,
+    settings: AnthropicSettings,
+    cost_pricing: CostPricing,
+    httpx_client: httpx.Client | None = None,
+) -> None:
+    self._settings = settings
+    self._pricing = cost_pricing
+    api_key = os.environ.get(settings.api_key_env, "")
+    if httpx_client is not None:
+        _test_key = api_key or "test-placeholder-key"
+        self._client = anthropic.Anthropic(
+            api_key=_test_key, http_client=httpx_client, max_retries=0
+        )
+    else:
+        self._client = anthropic.Anthropic(api_key=api_key)
+```
+
+The `test-placeholder-key` fallback (line 4 of the `if` branch) is preserved
+exactly — this is what makes `respx`-based tests work when `ANTHROPIC_API_KEY`
+is not set in the test environment.
+
+#### `src/code_analyzer/llm/client.py` — rewritten as pure façade
+
+The file shrank from 403 lines to 110 lines. What was removed vs. kept:
+
+| Element | Before T014 | After T014 |
+|---|---|---|
+| `import anthropic` | ✅ present | ❌ removed |
+| `import os`, `import time` | ✅ present | ❌ removed |
+| `import structlog` / `logger` | ✅ present | ❌ removed |
+| `from pydantic import ValidationError` | ✅ present | ❌ removed |
+| Logging events imports | ✅ present | ❌ removed |
+| `_RETRY_PROMPT_TEMPLATE` constant | ✅ present | ❌ removed |
+| `_compute_cost`, `_extract_retry_after`, `_build_metadata` | ✅ present | ❌ removed |
+| `LLMClient._call_api` | ✅ present | ❌ removed |
+| `LLMClient._extract_tool_block` | ✅ present | ❌ removed |
+| `LLMClient._extract_text` | ✅ present | ❌ removed |
+| Backward-compat type re-exports | ✅ present | ✅ kept |
+| `LLMClient.__init__` | constructs SDK client directly | creates `AnthropicProvider` |
+| `LLMClient.complete_with_tool` | 96-line body | 8-line delegation |
+| `LLMClient.complete_text` | 8-line body | 5-line delegation |
+
+**New `LLMClient.__init__`:**
+
+```python
+def __init__(
+    self,
+    config: LLMConfig,
+    cost_pricing: CostPricing,
+    httpx_client: httpx.Client | None = None,
+) -> None:
+    # T014: construct provider directly; T020 will switch to factory.
+    self._provider: LLMProvider = AnthropicProvider(
+        settings=config,
+        cost_pricing=cost_pricing,
+        httpx_client=httpx_client,
+    )
+```
+
+**New `complete_with_tool`:**
+
+```python
+def complete_with_tool(self, system, user, tool_name,
+                       tool_input_schema, response_model, prompt_version):
+    return self._provider.complete_with_tool(
+        system=system, user=user, tool_name=tool_name,
+        tool_input_schema=tool_input_schema,
+        response_model=response_model, prompt_version=prompt_version,
+    )
+```
+
+---
+
+### 3. The `settings=config` Compatibility Bridge
+
+`AnthropicProvider.__init__` is annotated `settings: AnthropicSettings`.
+`AnthropicSettings` doesn't exist until T029. `LLMClient.__init__` passes
+a `LLMConfig` object.
+
+This works at runtime because:
+1. `from __future__ import annotations` in both files makes all annotations
+   strings — they're **never evaluated** at runtime (PEP 563)
+2. The `AnthropicProvider.__init__` body accesses `settings.model`,
+   `settings.max_tokens`, and `settings.api_key_env` — all three are present
+   on `LLMConfig` with the same names and semantics
+3. No `isinstance` check is performed anywhere
+
+This is a deliberate temporary state. T029 will add `AnthropicSettings` to
+`config.py` and T031 will verify the full config migration path.
+
+---
+
+### 4. The `httpx_client` Forwarding Chain
+
+One of the critical behaviors to preserve is the `respx`-injection seam
+(FR-003, SC-008). The chain is now:
+
+```
+test code
+  → LLMClient(config, pricing, httpx_client=mock_client)
+      → AnthropicProvider(settings=config, cost_pricing=pricing,
+                          httpx_client=mock_client)
+          → anthropic.Anthropic(http_client=mock_client, max_retries=0)
+              → respx intercepts requests at https://api.anthropic.com
+```
+
+The `httpx_client` is forwarded through two constructor calls with no
+modification. All 24 pre-existing `test_llm_client.py` tests use `respx`
+and continued to pass, confirming the chain is intact.
+
+---
+
+### 5. Verification Results
+
+```
+pytest tests/unit/test_llm_client.py -v
+→ 24 passed in 0.94s  ✅
+   (first run where calls traverse client.py → AnthropicProvider → anthropic SDK)
+
+pytest --tb=no
+→ 883 passed, 107 skipped, 0 failed  ✅ (baseline unchanged)
+
+# Zero anthropic references remaining in client.py (verified in T015)
+```
+
+---
+
+### 6. Phase 2C Status
+
+| Task | Description | Status |
+|---|---|---|
+| T011 | Create `providers/` package + skeleton | ✅ |
+| T012 | Move `_call_api`, `_extract_tool_block`, `_extract_text` + `_extract_retry_after` | ✅ |
+| T013 | Move `complete_with_tool`, `complete_text` + free helpers | ✅ |
+| T014 | Wire `AnthropicProvider.__init__`; rewrite `LLMClient` as façade | ✅ |
+| T015 | Verify zero `anthropic` refs in `client.py`; 24 tests pass | pending |
+
+---
+
 _Document last updated: 2026-05-10_  
 _Feature 002 · Phase 2 · Only completed tasks are documented here_

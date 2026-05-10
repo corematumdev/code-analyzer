@@ -137,8 +137,20 @@ class AnthropicProvider:
         cost_pricing: CostPricing,
         httpx_client: httpx.Client | None = None,
     ) -> None:
-        # Full body moved from LLMClient.__init__ in T014.
-        raise NotImplementedError("AnthropicProvider.__init__ not yet wired (T014)")  # pragma: no cover
+        self._settings = settings
+        self._pricing = cost_pricing
+        api_key = os.environ.get(settings.api_key_env, "")
+        if httpx_client is not None:
+            # When an httpx_client is injected the caller is in test mode and
+            # respx intercepts all requests before they reach the network.
+            # The SDK validates that api_key is non-empty even for mocked calls,
+            # so fall back to a placeholder when the env var is not set.
+            _test_key = api_key or "test-placeholder-key"
+            self._client = anthropic.Anthropic(
+                api_key=_test_key, http_client=httpx_client, max_retries=0
+            )
+        else:
+            self._client = anthropic.Anthropic(api_key=api_key)
 
     # ------------------------------------------------------------------
     # Public API — LLMProvider Protocol surface
