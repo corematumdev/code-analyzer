@@ -678,5 +678,200 @@ T003 is complete. T004 (legacy config read-site inventory) is next.
 
 ---
 
+---
+
+## T004 — Inventory Legacy Config Read Sites (R3 Audit) ✅
+
+**Completed**: 2026-05-10  
+**Status in tasks.md**: `[X]`  
+**Worksheet**: `specs/002-llm-provider-abstraction/_r3_audit.md`
+
+---
+
+### 1. What This Task Is and Why It Exists
+
+Feature 002 restructures `LLMConfig`. Before the refactor, code reads the
+LLM model name as `config.llm.model`. After Phase F (T025), that field is
+removed from `LLMConfig`'s top level — it moves into
+`LLMConfig.anthropic.model`. Any site that still reads `config.llm.model`
+will break: a `mypy` error at type-check time and an `AttributeError` at
+runtime.
+
+The plan identified this as **Risk R3** ("scattered config read sites"):
+the field is used in multiple places across the codebase. If even one site
+is missed, the pipeline silently uses a wrong value (or crashes) under the
+new schema.
+
+T004 converts this open-ended risk into a concrete, numbered checklist:
+run the search now, record every match, assign each a post-refactor
+replacement. T030 (Phase 2F) ticks the checklist off one site at a time.
+
+---
+
+### 2. Search Commands Run
+
+```bash
+# Primary search — direct field reads via AppConfig
+rg -n 'config\.llm\.(model|max_tokens|api_key_env)' src/
+
+# Extended search — all patterns (including self._config.* inside LLMClient)
+rg -n '\.llm\.model\b|llm\.max_tokens\b|llm\.api_key_env\b' src/
+rg -n 'self\._config\.(model|max_tokens|api_key_env|temperature)' src/
+rg -n 'LLMClient\(config|config\.llm\b' src/
+```
+
+---
+
+### 3. What Was Found — Complete Site Inventory
+
+All reads were categorized into four types based on how they will be handled
+in Phase 2.
+
+#### Type A — `config.llm.model` via AppConfig (4 sites) — **T030 targets**
+
+These are the CLI command files that call `config.cost.pricing_for(config.llm.model)`
+to resolve the per-model API pricing before constructing an `LLMClient`.
+They read `config.llm.model` directly from the top-level `AppConfig` object.
+
+After T025 removes `model` from `LLMConfig`, these four lines break. T030
+updates each one.
+
+| Site | File | Line | Read expression | Post-refactor replacement |
+|---|---|---|---|---|
+| A1 | `cli/run_all_cmd.py` | 192 | `config.llm.model` | `config.llm.anthropic.model` |
+| A2 | `cli/synthesize_cmd.py` | 123 | `config.llm.model` | `config.llm.anthropic.model` |
+| A3 | `cli/enrich_cmd.py` | 162 | `config.llm.model` | `config.llm.anthropic.model` |
+| A4 | `cli/audit_cmd.py` | 153 | `config.llm.model` | `config.llm.anthropic.model` |
+
+All four follow the identical pattern — one line each, in the command
+preamble where pricing is set up — so the T030 change is mechanical.
+
+#### Type B — `LLMClient(config=config.llm, ...)` constructor pass (4 sites) — **no change needed**
+
+The four CLI commands also pass `config.llm` (the `LLMConfig` object) to
+`LLMClient(config=config.llm, cost_pricing=pricing)`. These sites do NOT
+need updating.
+
+Why: the `LLMClient` façade (post-refactor) preserves its public constructor
+signature `(config: LLMConfig, cost_pricing: CostPricing, ...)` unchanged
+(FR-006, FR-013). T020 refactors the façade internals but the external
+interface is a guarantee of this feature. From the call site's perspective,
+nothing changes.
+
+| Site | File | Line | Pattern |
+|---|---|---|---|
+| B1 | `cli/run_all_cmd.py` | 221 | `LLMClient(config=config.llm, cost_pricing=pricing)` |
+| B2 | `cli/synthesize_cmd.py` | 124 | `LLMClient(config=config.llm, cost_pricing=pricing)` |
+| B3 | `cli/enrich_cmd.py` | 163 | `LLMClient(config=config.llm, cost_pricing=pricing)` |
+| B4 | `cli/audit_cmd.py` | 154 | `LLMClient(config=config.llm, cost_pricing=pricing)` |
+
+#### Type C — `self._config.*` inside `LLMClient` body (5 sites) — **handled by T012–T014**
+
+Inside `LLMClient`'s method bodies, the code reads fields from `self._config`
+(which holds the `LLMConfig` object passed at construction). During T012–T014,
+these method bodies move into `AnthropicProvider`. The rename from
+`config: LLMConfig` → `settings: AnthropicSettings` as the constructor
+parameter automatically turns every `self._config.<field>` into
+`self._settings.<field>`.
+
+These are not T030 search-and-replace targets — the extraction handles them
+structurally.
+
+| Site | File | Line | Pre-refactor | Post-refactor | Handled by |
+|---|---|---|---|---|---|
+| C1 | `llm/client.py` | 235 | `config.api_key_env` | `settings.api_key_env` | T014 |
+| C2 | `llm/client.py` | 412 | `self._config.model` | `self._settings.model` | T012 |
+| C3 | `llm/client.py` | 413 | `self._config.max_tokens` | `self._settings.max_tokens` | T012 |
+| C4 | `llm/client.py` | 444 | `self._config.model` (error log) | `self._settings.model` | T013 |
+| C5 | `llm/client.py` | 448 | `self._config.model` (error msg) | `self._settings.model` | T013 |
+
+#### Type D — Docstring references (1 site) — **update with T005**
+
+| Site | File | Line | Pattern | Treatment |
+|---|---|---|---|---|
+| D1 | `llm/client.py` | 115 | `[llm.model]` in `LLMModelDeprecatedError` docstring | Update to `[llm.anthropic.model]` when the exception class moves to `llm/types.py` (T005) |
+
+---
+
+### 4. What Was Created / Modified
+
+| Path | Action | Description |
+|---|---|---|
+| `specs/002-llm-provider-abstraction/_r3_audit.md` | Created | Full audit worksheet (committed to repo) |
+| `specs/002-llm-provider-abstraction/tasks.md` | Modified | T004 marked `[X]` |
+
+The worksheet is **committed** to the repo (not gitignored). It is a
+planning artifact — small, text-only, and useful to have in version history
+so reviewers can see the pre-refactor state and trace which sites were found.
+
+---
+
+### 5. Key Findings
+
+**T030 targets = 4 sites** — all in CLI command files, all the same one-line
+pattern `config.cost.pricing_for(config.llm.model)`.
+
+**No sites in `reporting/`** — the cost command and cost tracker read model
+names from JSONL log events, not from the live config. This was a potential
+concern (the plan's R3 list mentioned "cost-tracker / dry-run code") but the
+actual code already reads model names from log data, not config. No reporting
+changes needed at T030.
+
+**One pre-existing hardcode found** — `synthesis/synthesizer.py:539` uses
+`"claude-sonnet-4-5"` as a string literal instead of `config.llm.model`.
+This is outside T030's scope (it doesn't read `config.llm.model`) but is a
+code-quality issue worth noting. It should be replaced with a config-driven
+lookup in a follow-up cleanup.
+
+---
+
+### 6. Design Decisions Made at T004
+
+#### Decision 1: Commit `_r3_audit.md` to the repo (not gitignored)
+
+The task description says "gitignored or committed; either works." The
+worksheet was committed because:
+
+- It is small (under 100 lines of text)
+- It is useful to code reviewers who inspect the T030 commits — they can
+  verify that every site in the worksheet was addressed
+- It preserves the pre-refactor site inventory in history, which aids
+  debugging if a migration error surfaces later
+
+#### Decision 2: Four type categories instead of a flat list
+
+A flat list of 14 matches (A + B + C + D) would be accurate but confusing —
+it would not be clear which ones need changes and which don't. The four-type
+structure makes the T030 checklist immediately actionable: only Type A rows
+require code edits. The other types are documented for completeness but have
+a clear "handled elsewhere" note so no one wastes time searching for them
+during T030.
+
+#### Decision 3: Include the `synthesizer.py` hardcode as a note
+
+It was found during the extended search (`pricing_for("claude-sonnet-4-5")`).
+It is not a T030 target but it is a code smell. Recording it in the worksheet
+means it won't be forgotten — a developer reading the audit during Phase 2
+work can decide whether to address it as part of T030 or log it as a
+separate follow-up.
+
+---
+
+### 7. Phase 1 Checkpoint — All Tasks Complete ✅
+
+All four Phase 1 tasks are now complete:
+
+| Task | Description | Status |
+|---|---|---|
+| T001 | Branch confirmed, working tree clean | ✅ |
+| T002 | Pre-refactor pipeline output baseline captured (38 files) | ✅ |
+| T003 | Pre-refactor test-suite baseline captured (980 tests, exit 0) | ✅ |
+| T004 | R3 legacy-config read-site inventory completed (4 T030 targets) | ✅ |
+
+**Phase 1 checkpoint passed.** Phase 2 (Foundational — the core refactor)
+can now begin, starting with T005 (create `llm/types.py`).
+
+---
+
 _Document last updated: 2026-05-10_  
-_Feature 002 · Phase 1 · Only completed tasks are documented here_
+_Feature 002 · Phase 1 · All tasks complete_
