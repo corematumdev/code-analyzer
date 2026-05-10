@@ -57,6 +57,20 @@ logger = structlog.get_logger(__name__)
 T = TypeVar("T", bound=BaseModel)
 
 
+# ---------------------------------------------------------------------------
+# Module-level helpers (moved from client.py; used by AnthropicProvider._call_api)
+# ---------------------------------------------------------------------------
+
+
+def _extract_retry_after(exc: anthropic.RateLimitError) -> float | None:
+    """Extract Retry-After seconds from the response headers when available."""
+    try:
+        header = exc.response.headers.get("retry-after")
+        return float(header) if header is not None else None
+    except Exception:  # noqa: BLE001 -- retry-after header parsing is best-effort; None means no hint
+        return None
+
+
 class AnthropicProvider:
     """Concrete LLMProvider implementation for the Anthropic API.
 
@@ -116,7 +130,7 @@ class AnthropicProvider:
         raise NotImplementedError("AnthropicProvider.complete_text not yet wired (T013)")  # pragma: no cover
 
     # ------------------------------------------------------------------
-    # Private helpers — stubs until T012 / T013
+    # Private helpers (moved from client.py in T012)
     # ------------------------------------------------------------------
 
     def _call_api(
@@ -126,11 +140,56 @@ class AnthropicProvider:
         tools: list[dict[str, Any]] | None = None,
         tool_choice: dict[str, Any] | None = None,
     ) -> anthropic.types.Message:
-        """Call ``client.messages.create`` and map SDK exceptions to our hierarchy.
+        """Call ``client.messages.create`` and map SDK exceptions to our hierarchy."""
+        kwargs: dict[str, Any] = {
+            "model": self._settings.model,
+            "max_tokens": self._settings.max_tokens,
+            "temperature": 0.0,
+            "system": system,
+            "messages": messages,
+        }
+        if tools is not None:
+            kwargs["tools"] = tools
+        if tool_choice is not None:
+            kwargs["tool_choice"] = tool_choice
 
-        Body moved from LLMClient._call_api in T012.
-        """
-        raise NotImplementedError("AnthropicProvider._call_api not yet wired (T012)")  # pragma: no cover
+        try:
+            return cast("anthropic.types.Message", self._client.messages.create(**kwargs))
+        except anthropic.APIConnectionError as exc:
+            raise LLMConnectionError(f"Connection error: {exc}") from exc
+        except anthropic.APITimeoutError as exc:
+            raise LLMConnectionError(f"Timeout: {exc}") from exc
+        except anthropic.RateLimitError as exc:
+            logger.warning(EVENT_ERROR_LLM_RATE_LIMIT, status_code=429)
+            raise LLMRateLimitError(
+                f"Rate limit exceeded: {exc}",
+                retry_after=_extract_retry_after(exc),
+            ) from exc
+        except anthropic.AuthenticationError as exc:
+            logger.error(EVENT_ERROR_LLM_AUTH, status_code=exc.status_code)
+            raise LLMAuthError(f"Authentication error: {exc}") from exc
+        except anthropic.PermissionDeniedError as exc:
+            logger.error(EVENT_ERROR_LLM_AUTH, status_code=exc.status_code)
+            raise LLMAuthError(f"Permission denied: {exc}") from exc
+        except anthropic.NotFoundError as exc:
+            logger.error(
+                EVENT_ERROR_LLM_MODEL_DEPRECATED,
+                model=self._settings.model,
+                status_code=404,
+            )
+            raise LLMModelDeprecatedError(
+                f"Model '{self._settings.model}' is deprecated or not found: {exc}"
+            ) from exc
+        except anthropic.APIStatusError as exc:
+            raise LLMUnexpectedError(
+                f"Unexpected API status {exc.status_code}: {exc}",
+                cause=exc,
+            ) from exc
+        except Exception as exc:
+            raise LLMUnexpectedError(
+                f"Unexpected error during LLM call: {exc}",
+                cause=exc,
+            ) from exc
 
     def _extract_tool_block(
         self,
@@ -139,13 +198,30 @@ class AnthropicProvider:
     ) -> anthropic.types.ToolUseBlock:
         """Find and return the first ``tool_use`` block in ``response.content``.
 
-        Body moved from LLMClient._extract_tool_block in T012.
+        Raises:
+            LLMUnexpectedError: no ``tool_use`` block found (model disobeyed
+                ``tool_choice``).
         """
-        raise NotImplementedError("AnthropicProvider._extract_tool_block not yet wired (T012)")  # pragma: no cover
+        for block in response.content:
+            tool_block = cast("anthropic.types.ToolUseBlock", block)
+            if block.type == "tool_use" and tool_block.name == tool_name:
+                return tool_block
+        raise LLMUnexpectedError(
+            f"No tool_use block for '{tool_name}' in response. "
+            f"Content types: {[b.type for b in response.content]}",
+            cause=RuntimeError("missing tool_use block"),
+        )
 
     def _extract_text(self, response: anthropic.types.Message) -> str:
         """Extract text from ``response.content[0]``.
 
-        Body moved from LLMClient._extract_text in T012.
+        Raises:
+            LLMUnexpectedError: first content block is not a text block.
         """
-        raise NotImplementedError("AnthropicProvider._extract_text not yet wired (T012)")  # pragma: no cover
+        if response.content and response.content[0].type == "text":
+            return response.content[0].text
+        raise LLMUnexpectedError(
+            f"Expected text response, got content types: "
+            f"{[b.type for b in response.content]}",
+            cause=RuntimeError("missing text block"),
+        )

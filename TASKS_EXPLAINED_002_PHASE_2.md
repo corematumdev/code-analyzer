@@ -1135,5 +1135,122 @@ directly") will be reached after T015.
 
 ---
 
+---
+
+## T012 — Move `_call_api`, `_extract_tool_block`, `_extract_text` into `AnthropicProvider` ✅
+
+**Completed**: 2026-05-10  
+**Status in tasks.md**: `[X]`  
+**Plan phase**: C — `AnthropicProvider` extraction (FR-002)
+
+---
+
+### 1. What This Task Is and Why It Exists
+
+T012 fills in the first three private method stubs in `AnthropicProvider`,
+moving the actual implementation logic from `client.py`:
+
+| Method | What it does |
+|---|---|
+| `_call_api` | Calls `client.messages.create(...)` and maps every Anthropic SDK exception to our typed hierarchy |
+| `_extract_tool_block` | Finds the `tool_use` block in a response's content list |
+| `_extract_text` | Extracts the text string from a text-block response |
+
+This is a copy-and-move operation — `client.py`'s private methods are left
+intact for now (they still power the 24 `test_llm_client.py` tests). The
+`client.py` cleanup happens in T014 when `LLMClient.__init__` is rewritten to
+create an `AnthropicProvider` and delegate.
+
+`_extract_retry_after` was also moved in this task (as a module-level free
+function in `providers/anthropic.py`) because `_call_api` calls it directly.
+The tasks.md plan places it in T013 with the other free helpers, but it is
+a hard dependency of `_call_api` so it was pulled forward here.
+
+---
+
+### 2. What Changed
+
+**File modified**: `src/code_analyzer/llm/providers/anthropic.py`
+
+#### Added: `_extract_retry_after` module-level function
+
+```python
+def _extract_retry_after(exc: anthropic.RateLimitError) -> float | None:
+    """Extract Retry-After seconds from the response headers when available."""
+    try:
+        header = exc.response.headers.get("retry-after")
+        return float(header) if header is not None else None
+    except Exception:  # noqa: BLE001
+        return None
+```
+
+Placed just before the class definition so `_call_api` can call it as a
+module-level function. Identical to the original in `client.py`.
+
+#### Filled in: `_call_api` (replacing `NotImplementedError` stub)
+
+The body is verbatim from `LLMClient._call_api` with **two substitutions**:
+
+| Old (`client.py`) | New (`providers/anthropic.py`) |
+|---|---|
+| `self._config.model` | `self._settings.model` |
+| `self._config.max_tokens` | `self._settings.max_tokens` |
+
+These are the only changes. All exception mapping (`LLMConnectionError`,
+`LLMRateLimitError`, `LLMAuthError`, `LLMModelDeprecatedError`,
+`LLMUnexpectedError`) is moved verbatim. The call `_extract_retry_after(exc)`
+remains a module-level call (not `self._…`) because it's a pure function with
+no instance state.
+
+#### Filled in: `_extract_tool_block` — verbatim from `client.py`
+
+#### Filled in: `_extract_text` — verbatim from `client.py`
+
+**File not changed**: `src/code_analyzer/llm/client.py`
+
+`client.py` keeps its private methods intact. `LLMClient.complete_with_tool`
+and `LLMClient.complete_text` still call `self._call_api` and friends directly
+— those methods are on `LLMClient` and continue to work unchanged. This is the
+temporary dual-existence state; it ends in T014.
+
+---
+
+### 3. Design Decision: Why Move `_extract_retry_after` Now
+
+`_extract_retry_after` takes an `anthropic.RateLimitError` and has no `self`
+or instance state. It is called on line 3 of `_call_api`'s rate-limit handler.
+If we left it in `client.py` and had `_call_api` import it from there, we'd
+create a circular dependency (`providers.anthropic` → `client`). The correct
+home is `providers/anthropic.py` itself, right before the class. T013 will
+note this function was already moved.
+
+---
+
+### 4. Verification Results
+
+```
+_extract_retry_after importable as module-level function: OK
+_call_api: real body, self._settings refs, SDK exception mapping: OK
+_extract_tool_block: real body: OK
+_extract_text: real body: OK
+__init__, complete_with_tool, complete_text still raise NotImplementedError: OK
+
+pytest --tb=no  →  883 passed, 107 skipped, 0 failed ✅ (baseline unchanged)
+```
+
+---
+
+### 5. Phase 2C Status
+
+| Task | Description | Status |
+|---|---|---|
+| T011 | Create `providers/` package + skeleton | ✅ |
+| T012 | Move `_call_api`, `_extract_tool_block`, `_extract_text` + `_extract_retry_after` | ✅ |
+| T013 | Move `complete_with_tool`, `complete_text` + remaining free helpers | pending |
+| T014 | Move `__init__` body; wire SDK construction; rewrite `LLMClient` to delegate | pending |
+| T015 | Verify zero `anthropic` refs in `client.py`; 24 tests pass | pending |
+
+---
+
 _Document last updated: 2026-05-10_  
 _Feature 002 · Phase 2 · Only completed tasks are documented here_
