@@ -956,5 +956,184 @@ pytest --tb=no
 
 ---
 
+---
+
+## T011 — Create `llm/providers/` Package and `AnthropicProvider` Skeleton ✅
+
+**Completed**: 2026-05-10  
+**Status in tasks.md**: `[X]`  
+**Plan phase**: C — `AnthropicProvider` extraction (FR-002, FR-003)
+
+---
+
+### 1. What This Task Is and Why It Exists
+
+T011 is the first step of Phase 2C. It creates the **container** for all
+concrete LLM provider implementations:
+
+- `src/code_analyzer/llm/providers/__init__.py` — empty package marker
+- `src/code_analyzer/llm/providers/anthropic.py` — `AnthropicProvider` skeleton
+
+The skeleton has:
+- All final imports wired (including `import anthropic` — the only permitted
+  location in `src/code_analyzer/`)
+- The correct constructor signature
+- The three public/private method signatures that match `LLMClient` exactly
+- Method bodies that raise `NotImplementedError` — the actual bodies move in
+  T012–T014
+
+Creating the skeleton first (separate from moving the bodies) means each
+subsequent task (T012, T013, T014) has a clear, single-purpose change: "move
+this block from `client.py` into this method stub."
+
+---
+
+### 2. Architecture Position
+
+```
+src/code_analyzer/llm/
+├── __init__.py          ← T007: re-exports LLMClient + types
+├── client.py            ← still owns live call paths (until T015)
+├── provider.py          ← T009: LLMProvider Protocol
+├── types.py             ← T005: LLMCallMetadata + 7 exceptions
+└── providers/           ← T011: NEW package
+    ├── __init__.py      ← empty marker
+    └── anthropic.py     ← T011: AnthropicProvider skeleton
+                            T012: _call_api, _extract_tool_block, _extract_text
+                            T013: complete_with_tool, complete_text + free helpers
+                            T014: __init__ body + SDK construction
+```
+
+---
+
+### 3. What Was Created
+
+#### `src/code_analyzer/llm/providers/__init__.py`
+
+A 2-line comment marker:
+
+```python
+# Concrete LLMProvider implementations.
+# Each sub-module imports only the SDK it wraps; no cross-provider imports.
+```
+
+#### `src/code_analyzer/llm/providers/anthropic.py`
+
+163-line skeleton with full imports and 6 method stubs:
+
+**Imports (from data-model §2 — exactly as prescribed):**
+
+```python
+from __future__ import annotations
+
+import os
+import time
+from typing import TYPE_CHECKING, Any, TypeVar, cast
+
+import anthropic                 # ← only permitted SDK import in src/code_analyzer/
+import structlog
+from pydantic import BaseModel, ValidationError
+
+from code_analyzer.llm.types import (
+    LLMAuthError, LLMCallMetadata, LLMConnectionError,
+    LLMModelDeprecatedError, LLMRateLimitError,
+    LLMSchemaValidationError, LLMUnexpectedError,
+)
+from code_analyzer.logging_events import (
+    EVENT_ENRICHMENT_METHOD_LLM_CALL_RETRIED,
+    EVENT_ERROR_LLM_AUTH, EVENT_ERROR_LLM_MODEL_DEPRECATED,
+    EVENT_ERROR_LLM_RATE_LIMIT, EVENT_ERROR_LLM_VALIDATION_FAILURE,
+)
+
+if TYPE_CHECKING:
+    import httpx
+    from code_analyzer.config import AnthropicSettings, CostPricing  # T029
+```
+
+**`AnthropicSettings` forward-reference:** `AnthropicSettings` doesn't exist
+in `config.py` yet (added in T029). Using `TYPE_CHECKING` guard and
+`from __future__ import annotations` (PEP 563) means the annotation is never
+evaluated at runtime — it's treated as a string. No `ImportError` today; the
+actual class will be in place before T014 (which needs it at runtime).
+
+**Constructor and 5 method stubs** — all `raise NotImplementedError("… (T0xx)")`:
+- `__init__` — wired in T014
+- `complete_with_tool` — wired in T013
+- `complete_text` — wired in T013
+- `_call_api` — wired in T012
+- `_extract_tool_block` — wired in T012
+- `_extract_text` — wired in T012
+
+All stubs have `# pragma: no cover` so coverage doesn't penalise them.
+
+---
+
+### 4. Design Decisions
+
+#### Decision 1: Skeleton-first, then move bodies in T012–T014
+
+Separating "scaffold the class" from "move the logic" makes each subsequent
+task minimal and independently reviewable. It also means T011's diff is 100%
+additive — no existing file is touched, so there's zero regression risk at
+this step.
+
+#### Decision 2: `AnthropicSettings` under `TYPE_CHECKING` only
+
+The task note is explicit: `AnthropicSettings` doesn't exist until T029. By
+placing it under `TYPE_CHECKING`, we get full type-checker support today (mypy
+resolves it) without a runtime `ImportError`. The `from __future__ import
+annotations` pragma (PEP 563) defers evaluation of all annotations, so the
+`settings: AnthropicSettings` parameter annotation never triggers a lookup at
+runtime until T029 lands.
+
+#### Decision 3: `import anthropic` at module top-level, not lazy
+
+`providers/anthropic.py` is allowed to import the Anthropic SDK at the top
+level — that's its entire purpose. The **factory** (`factory.py`, T016) will
+use a lazy `from code_analyzer.llm.providers.anthropic import AnthropicProvider`
+inside the dispatch branch, so `factory.py` importing doesn't eagerly pull in
+the SDK. But once the factory decides "yes, use Anthropic", loading the module
+is the right thing to do.
+
+---
+
+### 5. Verification Results
+
+```
+# All 6 methods present
+AnthropicProvider.__init__                OK
+AnthropicProvider.complete_with_tool      OK
+AnthropicProvider.complete_text           OK
+AnthropicProvider._call_api               OK
+AnthropicProvider._extract_tool_block     OK
+AnthropicProvider._extract_text           OK
+
+# Stubs raise NotImplementedError as expected
+All 6 stubs: NotImplementedError confirmed
+
+# anthropic IS in this module's namespace (correctly, it is the sole SDK importer)
+anthropic in providers/anthropic.py vars: OK
+
+pytest --tb=no  →  883 passed, 107 skipped, 0 failed ✅ (baseline unchanged)
+```
+
+---
+
+### 6. Phase 2C Status
+
+| Task | Description | Status |
+|---|---|---|
+| T011 | Create `providers/` package + `AnthropicProvider` skeleton | ✅ |
+| T012 | Move `_call_api`, `_extract_tool_block`, `_extract_text` | pending |
+| T013 | Move `complete_with_tool`, `complete_text` + free helpers | pending |
+| T014 | Move `__init__` body; wire SDK construction + `httpx_client` seam | pending |
+| T015 | Verify `client.py` has zero `anthropic.*` hits; 24 tests pass | pending |
+
+**Checkpoint C** ("AnthropicProvider exists and contains all the Anthropic-specific
+logic; LLMClient still owns the call paths but does not import the SDK
+directly") will be reached after T015.
+
+---
+
 _Document last updated: 2026-05-10_  
 _Feature 002 · Phase 2 · Only completed tasks are documented here_
