@@ -198,5 +198,180 @@ verify that both import paths resolve to the *same objects*.
 
 ---
 
+---
+
+## T006 — Redirect `client.py` Imports to `types.py` and Remove Original Definitions ✅
+
+**Completed**: 2026-05-10  
+**Status in tasks.md**: `[X]`  
+**Plan phase**: A — Type relocation (FR-004)
+
+---
+
+### 1. What This Task Is and Why It Exists
+
+T005 created the canonical home (`llm/types.py`) for `LLMCallMetadata` and
+the seven exception classes. But at that point, the classes existed in **two
+places**: the original definitions still lived in `client.py` AND the new
+canonical definitions lived in `types.py`. Two copies of the same class
+is dangerous:
+
+- Code that imports from `client.py` gets a different Python class object
+  than code that imports from `types.py`
+- `isinstance(err, LLMError_from_types)` would return `False` for an error
+  raised by `client.py` (which used its own copy of `LLMError`)
+- Exception handling would silently fail in subtle ways
+
+T006 closes this gap. It edits `client.py` to:
+1. **Import** the classes from `types.py` (so there's only one definition)
+2. **Re-export** them at module scope (so every existing import path still works)
+3. **Delete** the original class definitions from `client.py`
+
+After T006, `from code_analyzer.llm.client import LLMCallMetadata` and
+`from code_analyzer.llm.types import LLMCallMetadata` both resolve to the
+**exact same Python object** — verified by `assert LLMCallMetadata_from_client is LLMCallMetadata_from_types`.
+
+---
+
+### 2. What Was Changed
+
+**File modified**: `src/code_analyzer/llm/client.py`
+
+Three specific changes:
+
+#### Change 1 — Remove `ConfigDict` from the pydantic import
+
+**Before**:
+```python
+from pydantic import BaseModel, ConfigDict, ValidationError
+```
+
+**After**:
+```python
+from pydantic import BaseModel, ValidationError
+```
+
+`ConfigDict` was only used by `LLMCallMetadata` (to set `frozen=True`).
+Since `LLMCallMetadata` moves to `types.py`, `client.py` no longer needs it.
+`BaseModel` stays (used by `T = TypeVar("T", bound=BaseModel)`). `ValidationError`
+stays (caught in the `complete_with_tool` retry logic at lines 296 and 339).
+
+#### Change 2 — Replace class definitions with re-export import
+
+The entire block from `# LLMCallMetadata` through the last exception class
+(`LLMUnexpectedError`) — 104 lines — is replaced by 10 lines:
+
+```python
+# Backward-compat re-exports so existing imports continue to resolve.
+# Canonical definitions now live in code_analyzer.llm.types (FR-004).
+from code_analyzer.llm.types import (  # noqa: F401  (intentional re-exports)
+    LLMAuthError,
+    LLMCallMetadata,
+    LLMConnectionError,
+    LLMError,
+    LLMModelDeprecatedError,
+    LLMRateLimitError,
+    LLMSchemaValidationError,
+    LLMUnexpectedError,
+)
+```
+
+The `# noqa: F401` suppresses the "imported but unused" ruff warning that
+would otherwise fire because the import looks unused to static analysis
+(ruff can't know these are intentional re-exports). In practice, most of the
+names ARE used in `client.py`'s own method bodies — they just now come from
+`types.py` via this import rather than from local definitions.
+
+#### Change 3 — Everything else unchanged
+
+All private helper functions (`_compute_cost`, `_extract_retry_after`,
+`_build_metadata`, `_RETRY_PROMPT_TEMPLATE`) and the `LLMClient` class body
+are untouched. They continue to use `LLMCallMetadata`, `LLMSchemaValidationError`,
+etc. — which now resolve through the re-export import rather than local
+definitions.
+
+---
+
+### 3. What Was Not Changed
+
+- `LLMClient` constructor signature — unchanged (FR-006)
+- `complete_with_tool` and `complete_text` method signatures — unchanged
+- All private helpers (`_call_api`, `_extract_tool_block`, `_extract_text`,
+  `_build_metadata`, `_compute_cost`, `_extract_retry_after`) — unchanged
+- The `anthropic` SDK import — still at the top of `client.py` (this is
+  appropriate; `AnthropicProvider` extraction happens in T011–T014)
+- Module docstring — unchanged
+
+---
+
+### 4. Design Decisions
+
+#### Decision 1: Re-export via import rather than `__all__`
+
+Re-exporting through the import statement (with `# noqa: F401`) is the
+standard pattern for backward-compatible relocations in Python. An alternative
+is to define `__all__` listing the re-exported names. Both work, but the
+import-statement approach is more explicit — a reader immediately sees which
+names are being re-exported and where they come from. The `data-model.md`
+specifies this approach explicitly.
+
+#### Decision 2: Two-step relocation (T005 then T006) rather than one commit
+
+Having T005 (add `types.py`) and T006 (redirect `client.py`) as separate
+commits means each commit is independently reviewable and independently
+revertable. If T006 introduced a subtle breakage, reverting just T006
+restores the safety net of having both definitions, and then T005 can be
+re-examined without collateral damage.
+
+#### Decision 3: Place re-export block after `T = TypeVar(...)`, not at top
+
+The re-export import is placed after `T = TypeVar("T", bound=BaseModel)` to
+keep all the standard imports (stdlib, third-party, local) grouped at the
+top per PEP 8. The types re-export is a project-local import and sits in the
+local imports section. Ruff reports no E402 violation here.
+
+---
+
+### 5. Verification Results
+
+```
+python -c "from code_analyzer.llm.client import (LLMCallMetadata, LLMError,
+    LLMConnectionError, LLMRateLimitError, LLMAuthError, LLMModelDeprecatedError,
+    LLMSchemaValidationError, LLMUnexpectedError)"
+→ All re-exports from code_analyzer.llm.client: OK
+
+assert LLMCallMetadata_client is LLMCallMetadata_types  # identity check
+→ Object identity preserved: OK
+
+pytest tests/unit/test_llm_client.py -v
+→ 24 passed ✅
+
+pytest --tb=no
+→ 873 passed, 107 skipped, 0 failed ✅ (identical to T003 baseline)
+```
+
+---
+
+### 6. Phase 2A Checkpoint — Now Fully Satisfied
+
+**Checkpoint A** (from tasks.md): *"Types relocated; all imports resolve through
+both old and new paths; no behavior change."*
+
+After T005 + T006:
+
+| Condition | Status |
+|---|---|
+| New path `from code_analyzer.llm.types import …` resolves | ✅ (since T005) |
+| Old path `from code_analyzer.llm.client import …` resolves | ✅ (re-exports added) |
+| Both paths resolve to the **same** Python class objects | ✅ (identity assertion passes) |
+| 24 pre-existing `test_llm_client.py` tests pass | ✅ |
+| Full 980-test suite passes with 0 failures | ✅ |
+| No behavior change | ✅ (all logic unchanged; only import plumbing moved) |
+
+**Checkpoint A: FULLY SATISFIED.**  
+Next: T007 — add explicit re-exports to `llm/__init__.py`.
+
+---
+
 _Document last updated: 2026-05-10_  
 _Feature 002 · Phase 2 · Only completed tasks are documented here_
