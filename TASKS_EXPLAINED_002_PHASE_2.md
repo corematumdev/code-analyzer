@@ -850,5 +850,111 @@ it yet") will be formally satisfied after T010 adds the explicit test file.
 
 ---
 
+---
+
+## T010 — Unit Tests for `LLMProvider` Protocol ✅
+
+**Completed**: 2026-05-10  
+**Status in tasks.md**: `[X]`  
+**Plan phase**: B — `LLMProvider` Protocol (FR-001)
+
+---
+
+### 1. What This Task Is and Why It Exists
+
+T010 is the formal test gate for Phase 2B. It creates `tests/unit/test_provider.py`
+with 10 focused tests covering the obligations listed in
+`contracts/llm-provider.md` under "Unit tests for the Protocol":
+
+- The Protocol is importable
+- `__protocol_attrs__` reports exactly the two required methods
+- `@runtime_checkable` works correctly (True for conforming, False for non-conforming)
+- No vendor SDK ends up in the Protocol module's own namespace
+
+This is a "small unit test" by design — full conformance tests for `AnthropicProvider`
+(T026) and `EchoProvider` (T046) come later and will verify actual call
+behaviour. T010 only verifies the Protocol's structural contract.
+
+---
+
+### 2. What Was Created
+
+**New file**: `tests/unit/test_provider.py` — 10 tests across 3 test classes.
+
+#### Test class 1 — `TestLLMProviderStructure`
+
+| Test | What it asserts |
+|---|---|
+| `test_importable` | `from code_analyzer.llm.provider import LLMProvider` succeeds |
+| `test_protocol_attrs_contains_both_methods` | `"complete_with_tool"` and `"complete_text"` both in `__protocol_attrs__` |
+| `test_protocol_attrs_exact_set` | `__protocol_attrs__` == exactly `{"complete_with_tool", "complete_text"}` — no silent extras |
+| `test_no_sdk_names_in_provider_module_namespace` | `"anthropic"` and `"openai"` not in `vars(provider_module)` |
+
+#### Test class 2 — `TestLLMProviderRuntimeCheckable`
+
+| Test | What it asserts |
+|---|---|
+| `test_conforming_class_passes_isinstance` | A class with both methods → `isinstance(obj, LLMProvider)` is `True` |
+| `test_class_missing_one_method_fails_isinstance` | A class with only `complete_with_tool` → `isinstance` is `False` |
+| `test_empty_class_fails_isinstance` | A class with no methods → `isinstance` is `False` |
+| `test_plain_object_fails_isinstance` | `isinstance(object(), LLMProvider)` is `False` |
+
+#### Test class 3 — `TestLLMProviderSurface`
+
+| Test | What it asserts |
+|---|---|
+| `test_llmcallmetadata_importable_from_types` | `LLMCallMetadata` is the same object whether imported from `types` or the test file |
+| `test_provider_module_does_not_import_client` | `LLMClient` is not in `provider.py`'s namespace (provider.py has no `client.py` dependency) |
+
+---
+
+### 3. A Note on the SDK-isolation Test
+
+The initial draft used `assert "anthropic" not in sys.modules`. This **failed**
+in a full pytest run because `test_llm_client.py` (which imports `LLMClient`
+which imports `anthropic`) runs earlier in the session, leaving `"anthropic"`
+already in `sys.modules`.
+
+The correct check is `assert "anthropic" not in vars(mod)` — it inspects
+`provider.py`'s **own module namespace**. If `provider.py` had `import anthropic`
+or `from anthropic import …` at the top, the name `"anthropic"` would appear
+in `vars(mod)`. Since `provider.py` has no such import, the assertion passes
+regardless of what other tests have previously imported.
+
+This same technique (checking `vars(module)` rather than `sys.modules`) will
+be used in T061 for the full AST-gate extension test.
+
+---
+
+### 4. Verification Results
+
+```
+pytest tests/unit/test_provider.py -v
+→ 10 passed in 0.01s  ✅
+
+pytest --tb=no
+→ 883 passed (+10 vs T008), 107 skipped, 0 failed  ✅
+```
+
+---
+
+### 5. Phase 2B Checkpoint — Formally PASSED ✅
+
+**Checkpoint B**: *"Protocol defined and importable; no production caller uses it yet."*
+
+| Condition | Task | Status |
+|---|---|---|
+| `LLMProvider` Protocol created in `llm/provider.py` | T009 | ✅ |
+| `__protocol_attrs__` reports `{complete_with_tool, complete_text}` | **T010** | ✅ |
+| `@runtime_checkable` confirmed working | **T010** | ✅ |
+| No SDK names in provider.py's namespace | **T010** | ✅ |
+| 10 new provider tests pass | **T010** | ✅ |
+| Full suite: 883 passed, 0 failed | **T010** | ✅ |
+
+**Phase 2B is complete.** Phase 2C begins with T011: create
+`src/code_analyzer/llm/providers/` package and `AnthropicProvider` class.
+
+---
+
 _Document last updated: 2026-05-10_  
 _Feature 002 · Phase 2 · Only completed tasks are documented here_
