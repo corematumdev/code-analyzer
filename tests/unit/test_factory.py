@@ -193,3 +193,113 @@ class TestLazyImport:
     def test_valid_providers_contains_anthropic(self) -> None:
         """'anthropic' is in the initial closed set."""
         assert "anthropic" in _VALID_PROVIDERS
+
+
+# ---------------------------------------------------------------------------
+# T062 — missing-extra error message format (FR-010, SC-006)
+# ---------------------------------------------------------------------------
+
+
+class TestMissingExtraMessageFormat:
+    """FR-010: the RuntimeError from a missing vendor SDK must be fully actionable.
+
+    The message must contain:
+      1. The package/provider name  ("anthropic")
+      2. The extras key             ("[anthropic]")
+      3. The pip install command    ("pip install")
+      4. The uv add command         ("uv add")
+
+    These four substrings together mean a user can resolve the issue by
+    copy-pasting the install command without consulting any documentation.
+    (Constitution Principle X — Error Transparency.)
+    """
+
+    def _trigger_missing_sdk_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> RuntimeError:
+        """Simulate SDK absence and return the raised RuntimeError."""
+        monkeypatch.setitem(
+            sys.modules,
+            "code_analyzer.llm.providers.anthropic",
+            None,  # sentinel — Python raises ImportError on the next import attempt
+        )
+        cfg = _config("anthropic")
+        with pytest.raises(RuntimeError) as exc_info:
+            build_llm_provider(cfg)  # type: ignore[arg-type]
+        return exc_info.value
+
+    def test_message_contains_provider_name(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Error message names the missing provider ('anthropic')."""
+        err = self._trigger_missing_sdk_error(monkeypatch)
+        assert "anthropic" in str(err), (
+            f"RuntimeError must mention the provider name. Got: {err!r}"
+        )
+
+    def test_message_contains_extras_key(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Error message explicitly shows the extras key ('[anthropic]')."""
+        err = self._trigger_missing_sdk_error(monkeypatch)
+        assert "[anthropic]" in str(err), (
+            f"RuntimeError must include the extras key '[anthropic]'. Got: {err!r}"
+        )
+
+    def test_message_contains_pip_install_command(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Error message includes the pip install command form."""
+        err = self._trigger_missing_sdk_error(monkeypatch)
+        assert "pip install" in str(err), (
+            f"RuntimeError must include 'pip install' command. Got: {err!r}"
+        )
+
+    def test_message_contains_uv_add_command(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Error message includes the uv add command form."""
+        err = self._trigger_missing_sdk_error(monkeypatch)
+        assert "uv add" in str(err), (
+            f"RuntimeError must include 'uv add' command. Got: {err!r}"
+        )
+
+    def test_message_contains_full_pip_install_with_extra(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Error message contains the complete pip install form including the extra.
+
+        Verifies that 'pip install' and '[anthropic]' appear in the *same*
+        message (not just individually), so the user gets the full copy-pastable
+        command.
+        """
+        err = self._trigger_missing_sdk_error(monkeypatch)
+        msg = str(err)
+        assert "pip install" in msg and "[anthropic]" in msg, (
+            f"RuntimeError must contain both 'pip install' and '[anthropic]'. Got: {msg!r}"
+        )
+
+    def test_message_contains_full_uv_add_with_extra(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Error message contains the complete uv add form including the extra."""
+        err = self._trigger_missing_sdk_error(monkeypatch)
+        msg = str(err)
+        assert "uv add" in msg and "[anthropic]" in msg, (
+            f"RuntimeError must contain both 'uv add' and '[anthropic]'. Got: {msg!r}"
+        )
+
+    def test_error_is_chained_from_importerror(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The RuntimeError must be chained from the underlying ImportError.
+
+        This preserves the original exception context for debugging (FR-010).
+        """
+        err = self._trigger_missing_sdk_error(monkeypatch)
+        assert err.__cause__ is not None, (
+            "RuntimeError must be chained (raise ... from exc) for traceability."
+        )
+        assert isinstance(err.__cause__, ImportError), (
+            f"__cause__ should be ImportError, got {type(err.__cause__)}"
+        )

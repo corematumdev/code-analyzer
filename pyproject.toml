@@ -10,11 +10,19 @@ dependencies = [
     "structlog>=24",
     "pydantic>=2",
     "pydantic-settings>=2",
-    "anthropic>=0.30",
     "neo4j>=5",
     "networkx>=3",
     "lxml>=5",
 ]
+
+# ---------------------------------------------------------------------------
+# Optional provider extras — each provider ships as its own extras key.
+# Install the provider you need:
+#   pip install 'code-analyzer[anthropic]'       (or: uv add 'code-analyzer[anthropic]')
+# Future providers add their own entry here (e.g. gateway = [...], openai = [...]).
+# ---------------------------------------------------------------------------
+[project.optional-dependencies]
+anthropic = ["anthropic>=0.30"]
 
 [project.scripts]
 code-analyzer = "code_analyzer.main:app"

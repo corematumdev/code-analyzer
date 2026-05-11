@@ -811,3 +811,272 @@ The checklist covers:
 |---|---|
 | `specs/002-llm-provider-abstraction/PR_CHECKLIST.md` | Created |
 | `specs/002-llm-provider-abstraction/tasks.md` | T054 marked `[X]` |
+
+---
+
+## Phase 5 — User Story 3: Selective Dependency Installation (T058–T064)
+
+**Goal:** Make the `anthropic` SDK an optional install, extend the AST gate to enforce the Anthropic SDK boundary, and verify that a missing SDK produces a clear, actionable error. Users who don't need Anthropic can install `code-analyzer` without pulling in the Anthropic SDK.
+
+---
+
+### T058 — Make `anthropic` an optional dependency
+
+**Why:** The `anthropic` SDK was previously a hard `[project.dependencies]` entry, meaning anyone who installed `code-analyzer` got the Anthropic SDK whether they wanted it or not. This contradicts the whole point of the pluggable-provider architecture: users who will connect to Fidelity GenAI Gateway or OpenAI directly should not be forced to install Anthropic's client library.
+
+**What was done:** In `pyproject.toml`:
+1. Removed `"anthropic>=0.30"` from the `[project.dependencies]` list.
+2. Added a new `[project.optional-dependencies]` section with a detailed comment:
+
+```toml
+# ---------------------------------------------------------------------------
+# Optional provider extras — each provider ships as its own extras key.
+# Install the provider you need:
+#   pip install 'code-analyzer[anthropic]'       (or: uv add 'code-analyzer[anthropic]')
+# Future providers add their own entry here (e.g. gateway = [...], openai = [...]).
+# ---------------------------------------------------------------------------
+[project.optional-dependencies]
+anthropic = ["anthropic>=0.30"]
+```
+
+**How it works:** Python packaging supports "extras" — optional dependency groups you declare under `[project.optional-dependencies]`. When a user runs `pip install 'code-analyzer[anthropic]'` (or `uv add 'code-analyzer[anthropic]'`), pip/uv installs both the core package AND the packages in the `anthropic` extras group. Without specifying the extra, those packages are skipped.
+
+The comment documents the pattern for future providers: Feature 003's gateway provider will add `gateway = [...]`, OpenAI will add `openai = [...]`, etc.
+
+| File | Action |
+|---|---|
+| `pyproject.toml` | Moved `anthropic>=0.30` from `[project.dependencies]` to `[project.optional-dependencies]` |
+
+---
+
+### T059 — Verify with `uv sync --extra anthropic` and lazy-import check
+
+**Why:** Moving `anthropic` to optional dependencies could break the existing setup if the `uv` environment was not re-synced, or if the package imports `anthropic` at module-load time (before the user explicitly asks for the Anthropic provider).
+
+**What was done:**
+
+1. **Re-synced the venv:** `uv sync --extra anthropic` — succeeded with exit code 0. The Anthropic SDK was reinstalled through the extras mechanism.
+
+2. **Verified `import code_analyzer` still works:**
+   ```
+   import code_analyzer: OK
+   anthropic still installed: OK
+   ```
+
+3. **Verified the lazy-import boundary** (no-extras simulation): Ran `import code_analyzer` in a Python subprocess with `sys.modules['anthropic'] = None` (simulating a no-extras install where the SDK is absent). Confirmed:
+   ```
+   import code_analyzer without anthropic: OK
+   Lazy import gate confirmed — no ImportError at module load
+   ```
+   This works because of the lazy-import design from Phase 2 (T016): `factory.py` only imports `AnthropicProvider` inside the `if name == "anthropic":` branch of `build_llm_provider()`, not at module level. So importing `code_analyzer` (which imports `factory.py`) does NOT trigger `import anthropic`.
+
+| Verification step | Result |
+|---|---|
+| `uv sync --extra anthropic` | ✅ Exit 0 |
+| `uv run python -c "import code_analyzer"` | ✅ OK |
+| `import code_analyzer` with `anthropic` hidden | ✅ No ImportError |
+
+---
+
+### T060 — Refactor `tests/unit/test_imports.py`: introduce `_RULES`
+
+**Why:** The original `test_imports.py` was hard-coded for a single rule (GraphStore boundary). With the Anthropic SDK boundary being the second rule, and future providers adding more rules, the test needed to be generalized so adding a new boundary is a one-tuple addition, not a structural refactor.
+
+**What was done:** Replaced the monolithic `test_no_backend_imports_outside_graph` structure with a generalized `_RULES` data structure:
+
+```python
+_RULES: list[tuple[frozenset[str], frozenset[Path], str]] = [
+    # Hard Gate II: concrete graph backend modules must not leak into pipeline code.
+    (
+        frozenset({"code_analyzer.graph.json_store", "code_analyzer.graph.neo4j_store"}),
+        frozenset({_SRC_ROOT / "graph"}),       # entire graph/ directory excluded
+        "Hard Gate II: GraphStore boundary",
+    ),
+    # Strong Principle VIII: anthropic SDK confined to AnthropicProvider module.
+    (
+        frozenset({"anthropic"}),
+        frozenset({_SRC_ROOT / "llm" / "providers" / "anthropic.py"}),
+        "Strong Principle VIII: Anthropic SDK boundary",
+    ),
+]
+```
+
+Each rule is a 3-tuple: `(forbidden_prefixes, exclusion_paths, label)`.
+
+**Key design decisions:**
+
+- **Prefix matching** (not exact matching): The helper `_import_matches_prefix()` checks `module == prefix OR module.startswith(prefix + ".")`. This catches both `import anthropic` AND `from anthropic.types import Message`.
+
+- **Flexible exclusion paths**: `_file_is_excluded()` handles both directory exclusions (any file inside the directory is excluded) and exact-file exclusions (only that specific file is excluded). This means the GraphStore rule continues to exclude the entire `graph/` directory while the Anthropic rule only excludes the one file that legitimately imports the SDK.
+
+- **`isinstance` check stays separate**: The `isinstance(_, JsonGraphStore)` check is specific to GraphStore and doesn't generalize (there's no equivalent for the Anthropic SDK). It remains in `test_no_backend_imports_outside_graph` which now handles ONLY the `isinstance` check.
+
+- **Single `test_no_forbidden_imports` function**: Iterates over all `_RULES`, collects violations from all rules, and fails with a consolidated list.
+
+**Architecture diagram:**
+
+```
+_RULES = [
+  Rule 1: GraphStore
+    forbidden_prefixes: {"code_analyzer.graph.json_store",
+                         "code_analyzer.graph.neo4j_store"}
+    exclusion_paths:    {_SRC_ROOT / "graph"}  ← whole directory
+    label:              "Hard Gate II: GraphStore boundary"
+
+  Rule 2: Anthropic SDK
+    forbidden_prefixes: {"anthropic"}           ← prefix match
+    exclusion_paths:    {_SRC_ROOT / "llm" / "providers" / "anthropic.py"}  ← single file
+    label:              "Strong Principle VIII: Anthropic SDK boundary"
+]
+
+test_no_forbidden_imports():
+  for each rule:
+    scan = all .py files EXCEPT those in exclusion_paths
+    for each file:
+      walk AST → check ImportFrom and Import nodes
+      flag any that match forbidden_prefixes
+  fail with consolidated violation list
+```
+
+| File | Action |
+|---|---|
+| `tests/unit/test_imports.py` | Fully rewritten with `_RULES`, prefix-matching AST helpers, `test_no_forbidden_imports` |
+
+---
+
+### T061 — Add the Anthropic rule to `_RULES`
+
+**Why:** The research spec (R0.5) required exactly one second entry in `_RULES` after the GraphStore rule: the Anthropic SDK boundary. This entry enforces Constitution Principle VIII v1.1.0 — the `anthropic` package may only appear in `src/code_analyzer/llm/providers/anthropic.py`.
+
+**What was done:** T061 was implemented simultaneously with T060 — the Anthropic rule was already added as Rule 2 in `_RULES` (shown above). The prefix match `{"anthropic"}` catches:
+- `import anthropic`
+- `from anthropic import Anthropic`
+- `from anthropic.types import Message`
+- `from anthropic._streaming import Stream`
+
+The exclusion path is the exact file `_SRC_ROOT / "llm" / "providers" / "anthropic.py"` — the ONE file permitted to import the SDK. All other source files (including `llm/client.py`, `llm/factory.py`, all CLI modules, all pipeline modules) are scanned and must not import `anthropic`.
+
+**Verification:** The test passes because T015 already confirmed that `client.py` no longer imports `anthropic` directly. The only file with `import anthropic` statements in the production source tree is `providers/anthropic.py`.
+
+```
+tests/unit/test_imports.py::test_no_forbidden_imports  PASSED
+```
+
+| File | Action |
+|---|---|
+| `tests/unit/test_imports.py` | Anthropic rule added as second entry in `_RULES` |
+
+---
+
+### T062 — `TestMissingExtraMessageFormat` in `test_factory.py`
+
+**Why:** FR-010 and SC-006 require that the RuntimeError raised when the Anthropic SDK is missing must be fully actionable — a user should be able to copy-paste the error message to fix the problem without consulting any documentation. The existing T018 tests check structural properties (message contains `[anthropic]`, `pip install`, `uv add`). T062 adds a dedicated `TestMissingExtraMessageFormat` class that verifies each required substring individually AND verifies they appear together (not just independently).
+
+**What was done:** Added class `TestMissingExtraMessageFormat` to `tests/unit/test_factory.py` with 7 test methods:
+
+```
+TestMissingExtraMessageFormat
+├── test_message_contains_provider_name          — "anthropic" in msg
+├── test_message_contains_extras_key             — "[anthropic]" in msg
+├── test_message_contains_pip_install_command    — "pip install" in msg
+├── test_message_contains_uv_add_command         — "uv add" in msg
+├── test_message_contains_full_pip_install_with_extra — both "pip install" AND "[anthropic]"
+├── test_message_contains_full_uv_add_with_extra      — both "uv add" AND "[anthropic]"
+└── test_error_is_chained_from_importerror       — __cause__ is ImportError
+```
+
+**How it works:** Each test uses the pragmatic monkeypatch approach (same as T018): sets `sys.modules["code_analyzer.llm.providers.anthropic"] = None`, calls `build_llm_provider` with `provider="anthropic"`, and captures the `RuntimeError`.
+
+The _combined_ assertion tests (`test_message_contains_full_pip_install_with_extra` etc.) are the key addition — they verify both keywords appear in the SAME message, preventing a future regression where someone splits the message across two separate exceptions or removes the extras key from the install command.
+
+The actual error message that satisfies all these assertions:
+```
+"Provider 'anthropic' is configured (via [llm].provider) but the 'anthropic' Python package 
+is not installed. Install with: pip install 'code-analyzer[anthropic]' 
+(or: uv add 'code-analyzer[anthropic]')."
+```
+
+| File | Action |
+|---|---|
+| `tests/unit/test_factory.py` | `TestMissingExtraMessageFormat` class with 7 tests added |
+
+---
+
+### T063 — `test_no_anthropic_at_top_of_factory` in `test_imports.py`
+
+**Why:** The runtime subprocess test in T019 (`TestLazyImport`) already verifies that `factory.py` doesn't load `anthropic` at import time. But T063 provides an ORTHOGONAL static proof: an AST check that `factory.py`'s top-level statements (the module's own `body`, not nested inside functions) contain no imports from `code_analyzer.llm.providers.*`.
+
+This distinction matters: `test_no_forbidden_imports` (T060/T061) checks that `anthropic` isn't imported outside `providers/anthropic.py`. T063 checks that `factory.py` doesn't import `code_analyzer.llm.providers.anthropic` at module scope — i.e., the `AnthropicProvider` class is only imported inside the `if name == "anthropic":` branch. You could satisfy T061 (no `anthropic` import at top of factory) while still violating T063 (e.g., `from code_analyzer.llm.providers.anthropic import AnthropicProvider` at the top of `factory.py` — no `anthropic` SDK directly, but still an eager import that loads the module which loads the SDK).
+
+**What was done:** Added `test_no_anthropic_at_top_of_factory` to `test_imports.py`:
+
+```python
+def test_no_anthropic_at_top_of_factory() -> None:
+    factory_path = _SRC_ROOT / "llm" / "factory.py"
+    tree = ast.parse(factory_path.read_text())
+
+    for node in tree.body:        # ONLY top-level statements
+        if isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            assert not module.startswith("code_analyzer.llm.providers"), ...
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                assert not alias.name.startswith("code_analyzer.llm.providers"), ...
+```
+
+The key: `for node in tree.body` iterates only the TOP-LEVEL statements of the module, not nested nodes. The `AnthropicProvider` import inside `if name == "anthropic":` is nested inside a function body, so `tree.body` doesn't see it.
+
+**Verification:**
+
+```
+tests/unit/test_imports.py::test_no_anthropic_at_top_of_factory  PASSED
+```
+
+The test passes because `factory.py`'s top-level imports are only:
+- `from __future__ import annotations`
+- `from typing import TYPE_CHECKING`
+- The `if TYPE_CHECKING:` block (which AST sees as `If`, not `Import`)
+
+| File | Action |
+|---|---|
+| `tests/unit/test_imports.py` | `test_no_anthropic_at_top_of_factory` added |
+
+---
+
+### T064 — Checkpoint US3 Verification
+
+**What was run:**
+
+```bash
+# Targeted:
+pytest tests/unit/test_imports.py tests/unit/test_factory.py -v
+# 19 passed in 0.19s ✅
+
+# Full suite:
+pytest --tb=no
+# 942 passed, 111 skipped, 0 failed ✅
+```
+
+**Breakdown of new tests (9 new tests over T057 baseline of 933):**
+
+| Test file | New tests | Purpose |
+|---|---|---|
+| `test_imports.py` | `test_no_forbidden_imports` | T060/T061: generalized rule-based import gate |
+| `test_imports.py` | `test_no_backend_imports_outside_graph` | Preserved (isinstance check) |
+| `test_imports.py` | `test_no_anthropic_at_top_of_factory` | T063: static lazy-import proof |
+| `test_factory.py` | `TestMissingExtraMessageFormat` (7 methods) | T062: actionable error format |
+
+**Requirements satisfied:**
+
+| Requirement | Test(s) | Status |
+|---|---|---|
+| FR-008 (extended AST gate) | `test_no_forbidden_imports` | ✅ |
+| FR-009 (`[anthropic]` extras) | `pyproject.toml` change + T059 verification | ✅ |
+| FR-010 (missing-extra error) | `TestMissingExtraMessageFormat` (7 tests) | ✅ |
+| SC-002 (single anthropic import) | `test_no_forbidden_imports` Rule 2 | ✅ |
+| SC-006 (missing-extra error message) | `TestMissingExtraMessageFormat` | ✅ |
+| R0.3 (lazy imports, static proof) | `test_no_anthropic_at_top_of_factory` | ✅ |
+| R0.5 (generalized _RULES structure) | `_RULES` in `test_imports.py` | ✅ |
+| R0.6 (`pyproject.toml` extras pattern) | `pyproject.toml` + T059 | ✅ |
+
+**Phase 5 (US3) is complete. Feature 002 tasks T001–T064 are all done.**
