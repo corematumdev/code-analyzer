@@ -655,7 +655,110 @@ The `is` check (not `==`) catches transformations that might happen in the deleg
 
 No production source files under `src/code_analyzer/` were modified in Phase 4.
 
-**Checkpoint US2 (partial)**: The "single-module change" extension property is verified for T049–T053. Tasks T055, T056, T057 (dispatch teardown, unknown-provider error message, and final pytest run) are addressed in the next task batch.
+**Checkpoint US2 (partial)**: The "single-module change" extension property is verified for T049–T053. T055, T056, T057 are documented below.
+
+---
+
+## T055 — Dispatch restored after fixture teardown (FR-016, US2 scenario 4)
+
+### What was done
+
+Added `TestDispatchRestoredAfterTeardown` class to `tests/unit/test_echo_provider.py` with two complementary tests:
+
+1. `test_echo_registered_during_fixture` — uses `@pytest.mark.usefixtures("with_echo_provider")`; asserts `"echo"` is in `_VALID_PROVIDERS` while the fixture is active.
+2. `test_dispatch_restored_after_fixture_teardown` — **no fixture**; asserts `_VALID_PROVIDERS == frozenset({"anthropic"})` AND `build_llm_provider(echo_config)` raises `ValueError`.
+
+### Why two tests?
+
+The property being verified has two halves:
+- "During the fixture, extension is active" — half 1 confirms the fixture mechanism works
+- "After the fixture, the extension is gone" — half 2 confirms FR-016 (closed dispatch in production)
+
+Together they prove the extension is **purely ephemeral**. The `with_echo_provider` fixture also verifies teardown via its post-yield defensive assertion — T055 adds explicit external coverage of the same property.
+
+### Design: `pytest.mark.usefixtures` vs parameter
+
+`@pytest.mark.usefixtures("with_echo_provider")` activates a fixture without injecting it as a parameter. This is used for test 1 because the test only needs the fixture to be active (to observe its effect on the module-level state) but doesn't need to call `_setup(canned_response=...)`.
+
+### What the teardown test asserts
+
+```python
+# (a) Production dispatch — only Anthropic
+assert _llm_factory._VALID_PROVIDERS == frozenset({"anthropic"})
+assert "echo" not in _llm_factory._VALID_PROVIDERS
+
+# (b) Calling factory with "echo" raises ValueError (dispatch is closed)
+config = config_from_dict({"llm": {"provider": "echo"}})
+with pytest.raises(ValueError) as exc_info:
+    build_llm_provider(config)
+
+assert "echo" in str(exc_info.value)      # names the bad provider
+assert "anthropic" in str(exc_info.value)  # lists valid providers
+```
+
+---
+
+## T056 — Unknown-provider error message is clear and actionable (US2 scenario 5)
+
+### What was done
+
+Added `TestUnknownProviderErrorMessage` class to `tests/unit/test_echo_provider.py` with three tests:
+
+1. `test_unknown_provider_error_message` — `provider="nonsense"` → `ValueError` containing `"nonsense"` AND `"anthropic"`
+2. `test_error_is_valueerror_not_runtime` — confirms the error type is `ValueError` (not `RuntimeError`, which is reserved for missing SDK)
+3. `test_error_message_lists_only_production_providers` — confirms `"echo"` never appears in production error messages (test fixtures must not leak into user-facing output)
+
+### Distinction from T017
+
+T017 checked that the error EXISTS. T056 checks that the error MESSAGE is actionable enough for a user to self-diagnose. This aligns with Constitution Principle X (Error Transparency): errors must name the problem AND tell the user what to do about it.
+
+Current error format (from `factory.py`):
+```
+Unknown LLM provider 'nonsense'. Valid values are: anthropic
+```
+
+This satisfies both assertions:
+- `"nonsense"` in message → user knows what they typed wrong
+- `"anthropic"` in message → user knows what the correct value is
+
+### The "echo must not appear in production errors" test
+
+This is an important guard: if future work accidentally registered `EchoProvider` in the production dispatch (violating FR-016), the error message for an unknown provider would list `"echo"` as a valid option. This test catches that regression immediately.
+
+---
+
+## T057 — Checkpoint US2 verification
+
+### Results
+
+**Targeted run:**
+```
+tests/unit/test_echo_provider.py  11 passed  (US2 unit tests)
+tests/unit/test_provider.py       14 passed  (protocol tests incl. T050)
+Total: 25 passed
+```
+
+**Full suite:**
+| Metric | Before T055–T057 | After |
+|---|---|---|
+| Passing | 928 | 933 |
+| Skipped | 111 | 111 |
+| Failing | 0 | 0 |
+
+**Checkpoint US2 achieved**: The "single-module change" extension property is fully verified.
+- EchoProvider satisfies the Protocol without any SDK (T050)
+- Factory dispatch extends cleanly for a test's duration (T052)
+- LLMClient routes through EchoProvider end-to-end (T053)
+- Dispatch teardown restores production state (T055, FR-016)
+- Error messages are clear and actionable (T056)
+- Zero regressions in full suite (T057)
+
+Future provider additions (Feature 003+) start from this proven foundation.
+
+| File | Action |
+|---|---|
+| `tests/unit/test_echo_provider.py` | Modified — added T055 and T056 test classes |
+| `specs/002-llm-provider-abstraction/tasks.md` | T055, T056, T057 marked `[X]` |
 
 ---
 
