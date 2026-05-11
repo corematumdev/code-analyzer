@@ -779,7 +779,7 @@ def _make_progress_bar(
         TimeElapsedColumn(),
         TimeRemainingColumn(),
         TextColumn("{task.fields[stats]}"),
-        transient=True,
+        transient=False,
     )
     task_id = progress.add_task(label, total=total, stats="")
     stats_task_id = progress.add_task("", total=None, stats="")

@@ -135,6 +135,11 @@ def synthesize(
     )
 
     # --- Run synthesis ---
+    action = "dry-run synthesis" if dry_run else "synthesis"
+    typer.echo(f"Starting {action} — reading enriched specs from graph ...")
+    typer.echo(f"  Output dir: {output_dir}  |  Model: {config.llm.anthropic.model}")
+    typer.echo("")
+
     report = None
     try:
         report = synthesizer.synthesize(

@@ -264,9 +264,17 @@ class Scanner:
             project_path=str(project_path),
         )
 
+        non_agg_modules = [m for m in modules if m.packaging != "pom"]
+        print(
+            f"  Discovered {len(modules)} module(s) "
+            f"({len(non_agg_modules)} non-aggregator): "
+            + ", ".join(m.artifact_id for m in non_agg_modules)
+        )
+
         # ----------------------------------------------------------------
         # Step 2 — Compile
         # ----------------------------------------------------------------
+        print(f"  Compiling {len(non_agg_modules)} module(s) with Maven ...")
         compile_results = compile_modules(
             modules,
             project_path,
@@ -301,6 +309,7 @@ class Scanner:
         ]
 
         if scannable:
+            print(f"  Running jQAssistant on {len(scannable)} module(s) ...")
             with JqassistantSession(self._config.jqassistant) as session:
                 if reset:
                     try:
@@ -314,6 +323,7 @@ class Scanner:
 
                 # Step 3: Scan each module.
                 for module in scannable:
+                    print(f"    → Scanning {module.artifact_id} ...")
                     classes_dir = (
                         project_path / module.relative_path / "target" / "classes"
                     )
@@ -466,6 +476,10 @@ class Scanner:
         # Step 9 — Graph write
         # ----------------------------------------------------------------
         all_edges = list(translation.edges)
+        print(
+            f"  Writing graph: {len(updated_classes)} classes, "
+            f"{len(final_methods)} methods, {len(all_edges)} edges ..."
+        )
 
         for module in modules:
             _safe_write_node(self._graph_store, module)
