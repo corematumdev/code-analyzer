@@ -25,7 +25,6 @@ T046: test_legacy_config_runs_unchanged (SC-010, US1 acceptance scenario 3)
 
 from __future__ import annotations
 
-import json
 import os
 import re
 from pathlib import Path
@@ -95,19 +94,8 @@ def test_pipeline_output_bytes_match_baseline(tmp_path: Path) -> None:
     in pipeline output.
     """
     from code_analyzer.config import (
-        AppConfig,
-        EnrichmentConfig,
-        ScanConfig,
-        SynthesisConfig,
         config_from_dict,
     )
-    from code_analyzer.enrichment.enricher import Enricher
-    from code_analyzer.graph.json_store import JsonGraphStore
-    from code_analyzer.graph.source_store import FilesystemSourceStore
-    from code_analyzer.graph.spec_store import FilesystemSpecStore
-    from code_analyzer.graph.summary_store import FilesystemSummaryStore
-    from code_analyzer.reporting.cost_tracker import CostTracker
-    from code_analyzer.scanner.scanner import Scanner
 
     # --- Load config (canonical post-refactor form) -------------------------
     config = config_from_dict(

@@ -13,12 +13,8 @@ T050: Abstraction generalizes — EchoProvider satisfies LLMProvider without any
 
 from __future__ import annotations
 
-import pytest
-from pydantic import BaseModel
-
 from code_analyzer.llm.provider import LLMProvider
 from code_analyzer.llm.types import LLMCallMetadata
-
 
 # ---------------------------------------------------------------------------
 # Minimal helper classes
@@ -221,9 +217,8 @@ class TestEchoProviderConformance:
 
     def test_echo_provider_satisfies_protocol(self) -> None:
         """isinstance(EchoProvider(), LLMProvider) is True — no SDK required."""
-        from tests._fixtures.echo_provider import EchoProvider
-
         from code_analyzer.llm.provider import LLMProvider
+        from tests._fixtures.echo_provider import EchoProvider
 
         assert isinstance(EchoProvider(), LLMProvider), (
             "EchoProvider does not satisfy the LLMProvider Protocol. "

@@ -27,7 +27,6 @@ from pydantic import ValidationError
 
 from code_analyzer.config import config_from_dict, load_config
 
-
 # ---------------------------------------------------------------------------
 # T035 — L3 via TOML dict: legacy keys only → hoisted into [llm.anthropic]
 # ---------------------------------------------------------------------------

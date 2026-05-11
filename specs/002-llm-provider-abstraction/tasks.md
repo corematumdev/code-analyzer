@@ -197,6 +197,18 @@ Single Python project with `src/`-layout (inherited from 001-mvp-pipeline):
 
 ---
 
+## Phase 7: Post-Completion Operational Improvements
+
+**Purpose**: Operational improvements identified during the first real end-to-end run after Feature 002 was declared complete. These tasks were not part of the original spec but are recorded here for traceability because they touch the same LLM provider boundary introduced by Feature 002.
+
+- [X] T074 [P] Add verbose console progress logging to all three pipeline commands (`scan`, `enrich`, `synthesize`) so the user sees immediate output the moment each command starts, and per-step progress throughout. Changes: `scan_cmd.py` (startup banner), `scanner.py` (per-step `print` for reactor discovery, compile, jQAssistant per-module, graph write), `enrich_cmd.py` (startup banner), `enricher.py` (change Rich progress bar `transient=True` → `transient=False` so the bar stays visible after completion), `synthesize_cmd.py` (startup banner), `synthesizer.py` (per-phase and per-class/module `print` for all three synthesis phases).
+
+- [X] T075 [P] Add HTTP 500 transient-error retry handling for Anthropic API calls. During a live run, Anthropic's API returned HTTP 500 `InternalServerError` at method 27/31, causing the entire enrichment run to abort. Root cause: `_call_api` in `AnthropicProvider` mapped all `anthropic.APIStatusError` exceptions (including 500) to `LLMUnexpectedError`, which the enricher's retry loop does not catch. Fix: add an `anthropic.InternalServerError` handler **before** the general `APIStatusError` catch that raises `LLMConnectionError` instead — which the enricher's existing exponential-backoff retry loop (×3, 1 s / 2 s / 4 s) already handles. Add `EVENT_ERROR_LLM_SERVER_ERROR` to `logging_events.py` so the warning is emitted with structured context.
+
+**Checkpoint Phase 7**: Progress logging visible on all commands from first line of output; HTTP 500 from Anthropic retried automatically up to 3 times before aborting.
+
+---
+
 ## Dependencies & Execution Order
 
 ### Phase Dependencies
@@ -207,6 +219,7 @@ Single Python project with `src/`-layout (inherited from 001-mvp-pipeline):
 - **Phase 4 (US2, T049–T057)**: Depends on Phase 2 complete. Independent of Phase 3 (can run in parallel with it once Phase 2 is done).
 - **Phase 5 (US3, T058–T064)**: Depends on Phase 2 complete (specifically the AnthropicProvider-extraction in C and the AST-gate refactor target). T060 (refactor existing test_imports.py) blocks T061 (add new rule). Otherwise, Phase 5 is independent of Phases 3 and 4.
 - **Phase 6 (Polish, T065–T073)**: Depends on US1 + US2 + US3 all complete. T065 / T066 / T067 (documentation) can run in parallel. T068–T073 are largely sequential because they verify the integrated whole.
+- **Phase 7 (Post-Completion, T074–T075)**: No hard dependency on any specific prior phase — these are independent operational improvements. Both tasks are `[P]` (different files, no mutual dependencies).
 
 ### Within Phase 2 (the blocking refactor)
 
@@ -273,6 +286,7 @@ The MVP value: every existing user keeps working with no behavior change AND the
 5. **Phase 4 — US2 (T049–T057)**: prove extension property under controlled conditions. Cheap (~8 tasks, all unit tests).
 6. **Phase 5 — US3 (T058–T064)**: optional dependencies. Cheap (~7 tasks).
 7. **Phase 6 — Polish (T065–T073)**: documentation + final integration verification.
+8. **Phase 7 — Post-Completion Improvements (T074–T075)**: operational improvements identified during first real end-to-end run (progress logging + HTTP 500 retry).
 
 Each phase ends with the full test suite green per Constitution Principle IX. Commits happen at task granularity (one or a few tasks per commit) so the diff stays reviewable.
 

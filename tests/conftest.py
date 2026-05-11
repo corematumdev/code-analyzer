@@ -414,7 +414,7 @@ def with_echo_provider() -> Generator[Any, None, None]:
     _llm_factory._VALID_PROVIDERS = _original_providers
     _llm_factory.build_llm_provider = _original_build
 
-    assert _llm_factory._VALID_PROVIDERS == _original_providers, (
+    assert _original_providers == _llm_factory._VALID_PROVIDERS, (
         "with_echo_provider teardown: _VALID_PROVIDERS was not restored to the "
         f"production set.  Expected {_original_providers!r}, "
         f"got {_llm_factory._VALID_PROVIDERS!r}."

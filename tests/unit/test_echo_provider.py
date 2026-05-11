@@ -14,7 +14,7 @@ canned responses synchronously with zero I/O.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import pytest
 from pydantic import BaseModel
@@ -249,7 +249,7 @@ class TestDispatchRestoredAfterTeardown:
         from code_analyzer.llm.factory import build_llm_provider
 
         # (a) Production dispatch set — only anthropic
-        assert _llm_factory._VALID_PROVIDERS == frozenset({"anthropic"}), (
+        assert frozenset({"anthropic"}) == _llm_factory._VALID_PROVIDERS, (
             f"_VALID_PROVIDERS is not the production set. Got: {_llm_factory._VALID_PROVIDERS!r}. "
             "A previous test may have left the fixture's dispatch extension in place."
         )

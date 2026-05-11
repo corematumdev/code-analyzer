@@ -16,8 +16,7 @@ a mock provider, keeping them independent of the Anthropic SDK and network.
 from __future__ import annotations
 
 import inspect
-from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import httpx
 import pytest
@@ -27,7 +26,6 @@ from code_analyzer.config import CostPricing, LLMConfig
 from code_analyzer.llm.client import LLMClient
 from code_analyzer.llm.provider import LLMProvider
 from code_analyzer.llm.types import LLMCallMetadata
-
 
 # ---------------------------------------------------------------------------
 # Shared fixtures / helpers
@@ -326,11 +324,9 @@ class TestHttpxClientSeamPreserved:
 
     def test_httpx_client_seam_preserved(self) -> None:
         """respx intercepts the Anthropic API call via the injected httpx_client."""
-        import json
 
         import httpx
         import respx
-        from pydantic import BaseModel
 
         from code_analyzer.config import CostPricing, LLMConfig
         from code_analyzer.graph.models import MethodSpec

@@ -1317,3 +1317,164 @@ Walking each gate and principle against the delivered code:
 | SC-011 | Canonical docs | T065 (`config.toml.example`), T066 (`README.md`), T067 (quickstart) | ✅ |
 
 **Feature 002 is COMPLETE. All 73 tasks T001–T073 are marked [X].**
+
+---
+
+## Phase 7: Post-Completion Operational Improvements (T074–T075)
+
+### Phase Summary
+
+After Feature 002 was declared complete and the first real end-to-end run was performed against `multimodule-fixture/`, two operational gaps were identified and fixed. These are not part of the original spec but are documented here for full traceability because both changes touch the LLM provider boundary introduced by this feature.
+
+---
+
+### T074 — Verbose Console Progress Logging
+
+**Status**: ✅ Complete
+
+#### Why it was needed
+
+During the first post-completion run, all three commands (`scan`, `enrich`, `synthesize`) printed **nothing to the console** until their work was completely finished — which could be 7–12 minutes of silence. The user had no way to know whether the command was running, stuck, or making progress.
+
+#### What was changed
+
+Six files were modified:
+
+| File | Change |
+|---|---|
+| `src/code_analyzer/cli/scan_cmd.py` | Added startup banner immediately after the scanner is constructed (project path, backend, output dir) |
+| `src/code_analyzer/scanner/scanner.py` | Added `print()` calls at each of the 10 scan steps: reactor discovery (module list), Maven compile start, jQAssistant per-module scan, and graph write (class/method/edge counts) |
+| `src/code_analyzer/cli/enrich_cmd.py` | Added startup banner before the enrichment loop starts (action label + model name) |
+| `src/code_analyzer/enrichment/enricher.py` | Changed Rich progress bar `transient=True` → `transient=False` so the bar stays visible after the run completes instead of disappearing |
+| `src/code_analyzer/cli/synthesize_cmd.py` | Added startup banner before synthesis starts (action label + model name) |
+| `src/code_analyzer/synthesis/synthesizer.py` | Added `print()` before each of the three phases, the target module list, and `→ <class.fqn>` per class in Phase 1 and `→ <module.artifact_id>` per module in Phase 2 |
+
+#### What the user now sees
+
+**Scan** (immediately on start):
+```
+Scanning project : /path/to/multimodule-fixture
+  Backend        : jgf
+  Output dir     : output
+
+  Discovered 3 module(s) (2 non-aggregator): domain, web
+  Compiling 2 module(s) with Maven ...
+  Running jQAssistant on 2 module(s) ...
+    → Scanning domain ...
+    → Scanning web ...
+  Writing graph: 47 classes, 39 methods, 164 edges ...
+Scan complete — ...
+```
+
+**Enrich** (immediately on start, then live progress bar):
+```
+Starting enrichment — loading methods from graph ...
+  Output dir: output  |  Model: claude-sonnet-4-5
+
+⠸ Enriching ━━━━━━━━━━━━━━━━━━━━━╸━━━ 25/31 0:06:20 0:01:15  C:0 R:6 F:19  $0.8941
+```
+
+**Synthesize** (immediately on start, then per-class lines):
+```
+Starting synthesis — reading enriched specs from graph ...
+  Output dir: output  |  Model: claude-sonnet-4-5
+
+  2 module(s) to synthesize: domain, web
+  Phase 1: generating class summaries ...
+    → com.example.domain.Greeting
+    → com.example.domain.GreetingRepository
+    ...
+  Phase 2: generating module documents ...
+    → domain
+    → web
+  Phase 3: generating system overview ...
+```
+
+#### Design decisions
+
+- Core modules (`scanner.py`, `synthesizer.py`) use plain `print()` rather than importing `typer`, since they are not CLI modules. The enricher already uses Rich directly (for the progress bar), so that pattern is consistent.
+- `transient=False` on the progress bar means the final state of the bar (100%, elapsed time, total cost) remains visible after the enrichment loop finishes — giving the user a permanent record in their terminal history.
+
+---
+
+### T075 — HTTP 500 Transient Error Retry in AnthropicProvider
+
+**Status**: ✅ Complete
+
+#### Why it was needed
+
+During a live enrichment run, Anthropic's API returned HTTP 500 `InternalServerError` at method 27/31, causing the entire run to abort with:
+
+```
+Unexpected error during enrichment: Unexpected API status 500: Error code: 500 -
+{'type': 'error', 'error': {'type': 'api_error', 'message': 'Internal server error'},
+ 'request_id': 'req_011CavxBvx6vnk5qXF4Trepx'}
+```
+
+All 27 already-completed specs were preserved on disk, but the 4 remaining methods were not enriched and the pipeline stopped.
+
+#### Root cause
+
+In `AnthropicProvider._call_api()`, the exception handler chain was:
+
+```
+anthropic.APIConnectionError   → LLMConnectionError  ✅ retried (×3, backoff)
+anthropic.APITimeoutError      → LLMConnectionError  ✅ retried (×3, backoff)
+anthropic.RateLimitError       → LLMRateLimitError   ✅ retried (sleep + 1 retry)
+anthropic.AuthenticationError  → LLMAuthError        ❌ fatal (correct)
+anthropic.PermissionDeniedError→ LLMAuthError        ❌ fatal (correct)
+anthropic.NotFoundError        → LLMModelDeprecatedError ❌ fatal (correct)
+anthropic.APIStatusError       → LLMUnexpectedError  ❌ NOT retried ← BUG
+```
+
+`anthropic.InternalServerError` (HTTP 500) is a subclass of `anthropic.APIStatusError`. It fell into the catch-all `APIStatusError` handler and was raised as `LLMUnexpectedError`. The enricher's `_call_llm_with_retry` method does not catch `LLMUnexpectedError`, so it propagated all the way to the CLI's generic `except Exception` handler, which aborted the run.
+
+#### What was changed
+
+**`src/code_analyzer/logging_events.py`** — added one new constant:
+```python
+EVENT_ERROR_LLM_SERVER_ERROR = "error.llm.server_error"
+```
+This is auto-included in `ALL_EVENT_KEYS` (the `frozenset` is built from `globals()` dynamically).
+
+**`src/code_analyzer/llm/providers/anthropic.py`** — added a new `except` clause **before** the general `APIStatusError` handler:
+```python
+except anthropic.InternalServerError as exc:
+    logger.warning(
+        EVENT_ERROR_LLM_SERVER_ERROR,
+        status_code=500,
+        error=str(exc),
+    )
+    raise LLMConnectionError(
+        f"Anthropic server error (500) — will retry: {exc}"
+    ) from exc
+except anthropic.APIStatusError as exc:          # other 4xx / 5xx remain fatal
+    raise LLMUnexpectedError(...)
+```
+
+#### How the retry now works
+
+When Anthropic returns HTTP 500:
+
+1. `_call_api` logs `error.llm.server_error` (warning level) and raises `LLMConnectionError`
+2. The enricher's `_call_llm_with_retry` catches `LLMConnectionError`
+3. It logs `enrichment.connection.retry` (attempt 1, backoff 1 s) and sleeps
+4. Retries the same method — if the server has recovered, the call succeeds and the run continues
+5. If all 3 retries fail, `LLMConnectionError` is re-raised as a fatal error (correct behaviour — persistent failure should surface, per Constitution Principle X)
+
+#### Errors that remain fatal (unchanged)
+
+- HTTP 401 / 403 (`AuthenticationError`, `PermissionDeniedError`) — bad API key, won't fix itself
+- HTTP 404 (`NotFoundError`) — model deprecated or not found, won't fix itself
+- Any other `APIStatusError` (e.g., 400 Bad Request, 422 Unprocessable) — these indicate a prompt/schema problem, not a transient server issue
+
+#### The corrected handler chain
+
+```
+anthropic.InternalServerError  → LLMConnectionError  ✅ retried (×3, backoff) ← NEW
+anthropic.APIStatusError       → LLMUnexpectedError  ❌ fatal (all other 4xx/5xx)
+```
+
+---
+
+**Feature 002 is COMPLETE. All 75 tasks T001–T075 are marked [X].**

@@ -184,7 +184,6 @@ name = "code-analyzer"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
-    { name = "anthropic" },
     { name = "lxml" },
     { name = "neo4j" },
     { name = "networkx" },
@@ -193,6 +192,11 @@ dependencies = [
     { name = "rich" },
     { name = "structlog" },
     { name = "typer" },
+]
+
+[package.optional-dependencies]
+anthropic = [
+    { name = "anthropic" },
 ]
 
 [package.dev-dependencies]
@@ -209,7 +213,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "anthropic", specifier = ">=0.30" },
+    { name = "anthropic", marker = "extra == 'anthropic'", specifier = ">=0.30" },
     { name = "lxml", specifier = ">=5" },
     { name = "neo4j", specifier = ">=5" },
     { name = "networkx", specifier = ">=3" },
@@ -219,6 +223,7 @@ requires-dist = [
     { name = "structlog", specifier = ">=24" },
     { name = "typer", specifier = ">=0.12" },
 ]
+provides-extras = ["anthropic"]
 
 [package.metadata.requires-dev]
 dev = [

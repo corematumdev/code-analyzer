@@ -18,7 +18,6 @@ import pytest
 
 from code_analyzer.llm.factory import _VALID_PROVIDERS, build_llm_provider
 
-
 # ---------------------------------------------------------------------------
 # Helper: minimal mock config objects
 # ---------------------------------------------------------------------------
