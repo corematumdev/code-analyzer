@@ -29,6 +29,11 @@ logs/
 # code-analyzer runtime output (never committed)
 output/
 
+# Pre-refactor baseline snapshots used for SC-003 byte-identity verification.
+# Large LLM-generated content; never committed. Preserved on disk for the
+# duration of Feature 002 development.
+tests/integration/_baselines/
+
 # jQAssistant embedded Neo4j runtime store (generated at scan time)
 jqassistant/store/
 

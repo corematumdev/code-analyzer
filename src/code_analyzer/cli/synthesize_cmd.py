@@ -120,7 +120,7 @@ def synthesize(
     spec_store = FilesystemSpecStore(output_root=output_dir)
     summary_store = FilesystemSummaryStore(output_root=output_dir)
 
-    pricing = config.cost.pricing_for(config.llm.model)
+    pricing = config.cost.pricing_for(config.llm.anthropic.model)
     llm_client = LLMClient(config=config.llm, cost_pricing=pricing)
     cost_tracker = CostTracker(max_cost_usd=max_cost)
 
@@ -135,6 +135,11 @@ def synthesize(
     )
 
     # --- Run synthesis ---
+    action = "dry-run synthesis" if dry_run else "synthesis"
+    typer.echo(f"Starting {action} — reading enriched specs from graph ...")
+    typer.echo(f"  Output dir: {output_dir}  |  Model: {config.llm.anthropic.model}")
+    typer.echo("")
+
     report = None
     try:
         report = synthesizer.synthesize(

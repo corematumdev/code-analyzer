@@ -101,6 +101,11 @@ def scan(
     # --- Run the scan ---
     scanner = Scanner(graph_store, source_store, config.scan)
 
+    typer.echo(f"Scanning project : {project_path.resolve()}")
+    typer.echo(f"  Backend        : {backend}")
+    typer.echo(f"  Output dir     : {output_dir}")
+    typer.echo("")
+
     try:
         report = scanner.scan(
             project_path.resolve(),

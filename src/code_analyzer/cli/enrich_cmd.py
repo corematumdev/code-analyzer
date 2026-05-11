@@ -159,7 +159,7 @@ def enrich(
     source_store = FilesystemSourceStore(output_root=output_dir)
     spec_store = FilesystemSpecStore(output_root=output_dir)
 
-    pricing = config.cost.pricing_for(config.llm.model)
+    pricing = config.cost.pricing_for(config.llm.anthropic.model)
     llm_client = LLMClient(config=config.llm, cost_pricing=pricing)
     cost_tracker = CostTracker(max_cost_usd=max_cost)
 
@@ -174,6 +174,11 @@ def enrich(
     )
 
     # --- Run enrichment ---
+    action = "dry-run enrichment" if dry_run else "enrichment"
+    typer.echo(f"Starting {action} — loading methods from graph ...")
+    typer.echo(f"  Output dir: {output_dir}  |  Model: {config.llm.anthropic.model}")
+    typer.echo("")
+
     report = None
     try:
         report = enricher.enrich(

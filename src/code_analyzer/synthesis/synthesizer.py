@@ -260,6 +260,11 @@ class Synthesizer:
         else:
             target_modules = list(non_aggregator)
 
+        print(
+            f"  {len(target_modules)} module(s) to synthesize: "
+            + ", ".join(m.artifact_id for m in target_modules)
+        )
+
         # T092b: repo-wide subsystem decision.
         use_subsystems = len(non_aggregator) > self._config.subsystem_threshold
 
@@ -276,6 +281,7 @@ class Synthesizer:
         # ----------------------------------------------------------------
         # Phase 1 — Class summaries
         # ----------------------------------------------------------------
+        print("  Phase 1: generating class summaries ...")
         class_level = _LevelAccumulator(_LEVEL_CLASS)
         t_class_start = time.monotonic()
 
@@ -287,6 +293,7 @@ class Synthesizer:
         for module in target_modules:
             summaries: list[ClassSummary] = []
             for class_node in self._graph_store.get_classes_in_module(module.id):
+                print(f"    → {class_node.fqn}")
                 summary = synthesize_class(
                     class_node,
                     self._graph_store,
@@ -336,6 +343,7 @@ class Synthesizer:
         # ----------------------------------------------------------------
         # Phase 2 — Module documents (collapsed or package-level)
         # ----------------------------------------------------------------
+        print("  Phase 2: generating module documents ...")
         module_level = _LevelAccumulator(_LEVEL_MODULE)
         hierarchy_decisions: list[ModuleHierarchyDecision] = []
         t_module_start = time.monotonic()
@@ -345,6 +353,7 @@ class Synthesizer:
         module_confidence_map: dict[str, FieldConfidence] = {}
 
         for module in target_modules:
+            print(f"    → {module.artifact_id}")
             found_pkg_summaries: list[PackageSummary] | None = module_pkg_summaries.get(module.id)
             summaries_for_module: list[PackageSummary] | list[ClassSummary]
             if found_pkg_summaries:
@@ -449,6 +458,7 @@ class Synthesizer:
         # ----------------------------------------------------------------
         # Phase 3 — System overview
         # ----------------------------------------------------------------
+        print("  Phase 3: generating system overview ...")
         overview_level = _LevelAccumulator(_LEVEL_OVERVIEW)
         t_overview_start = time.monotonic()
 

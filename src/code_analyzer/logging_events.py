@@ -106,6 +106,12 @@ EVENT_SYNTHESIS_MERMAID_RETRY = "synthesis.mermaid.retry"
 EVENT_SYNTHESIS_MERMAID_FALLBACK = "synthesis.mermaid.fallback"
 
 # ---------------------------------------------------------------------------
+# Config layer
+# ---------------------------------------------------------------------------
+
+EVENT_CONFIG_LLM_LEGACY_FIELD_CONFLICT = "config.llm.legacy_field_conflict"
+
+# ---------------------------------------------------------------------------
 # Cost tracking
 # ---------------------------------------------------------------------------
 
@@ -135,6 +141,7 @@ EVENT_ERROR_LLM_VALIDATION_FAILURE = "error.llm.validation_failure"
 EVENT_ERROR_LLM_RATE_LIMIT = "error.llm.rate_limit"
 EVENT_ERROR_LLM_AUTH = "error.llm.auth"
 EVENT_ERROR_LLM_MODEL_DEPRECATED = "error.llm.model_deprecated"
+EVENT_ERROR_LLM_SERVER_ERROR = "error.llm.server_error"
 EVENT_ERROR_GRAPH_BACKEND_UNAVAILABLE = "error.graph.backend_unavailable"
 EVENT_ERROR_SYNTHESIS_MERMAID = "error.synthesis.mermaid"
 
