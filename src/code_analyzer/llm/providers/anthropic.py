@@ -22,7 +22,7 @@ import os
 import time
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
-import anthropic                 # ← only permitted SDK import in src/code_analyzer/
+import anthropic  # ← only permitted SDK import in src/code_analyzer/
 import structlog
 from pydantic import BaseModel, ValidationError
 
@@ -40,6 +40,7 @@ from code_analyzer.logging_events import (
     EVENT_ERROR_LLM_AUTH,
     EVENT_ERROR_LLM_MODEL_DEPRECATED,
     EVENT_ERROR_LLM_RATE_LIMIT,
+    EVENT_ERROR_LLM_SERVER_ERROR,
     EVENT_ERROR_LLM_VALIDATION_FAILURE,
 )
 
@@ -349,6 +350,18 @@ class AnthropicProvider:
             )
             raise LLMModelDeprecatedError(
                 f"Model '{self._settings.model}' is deprecated or not found: {exc}"
+            ) from exc
+        except anthropic.InternalServerError as exc:
+            # HTTP 500 — transient server-side failure; treat as a retryable
+            # connection error so the enricher's exponential-backoff retry loop
+            # handles it automatically (up to 3 attempts).
+            logger.warning(
+                EVENT_ERROR_LLM_SERVER_ERROR,
+                status_code=500,
+                error=str(exc),
+            )
+            raise LLMConnectionError(
+                f"Anthropic server error (500) — will retry: {exc}"
             ) from exc
         except anthropic.APIStatusError as exc:
             raise LLMUnexpectedError(
