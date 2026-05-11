@@ -92,12 +92,14 @@ use the nested `[llm.anthropic]` form shown above.
 
 | Document | Contents |
 |---|---|
+| [`ENVIRONMENT_SETUP_GUIDE.md`](ENVIRONMENT_SETUP_GUIDE.md) | **AI-tool-friendly** step-by-step setup guide for a fresh laptop (VS Code + GitHub Copilot + Spec Kit) |
+| [`ADD_NEW_LLM_PROVIDER_GUIDE.md`](ADD_NEW_LLM_PROVIDER_GUIDE.md) | **AI-tool-friendly** deterministic recipe for adding a new LLM provider, with OAuth2 / mTLS / IAM templates |
 | [`specs/001-mvp-pipeline/spec.md`](specs/001-mvp-pipeline/spec.md) | 37 functional requirements + 16 success criteria |
 | [`specs/001-mvp-pipeline/plan.md`](specs/001-mvp-pipeline/plan.md) | Architecture, data model, constitution check |
 | [`specs/001-mvp-pipeline/contracts/`](specs/001-mvp-pipeline/contracts/) | Per-component interface + error contracts |
 | [`specs/001-mvp-pipeline/quickstart.md`](specs/001-mvp-pipeline/quickstart.md) | Full setup guide, common operations, pitfalls |
 | [`specs/002-llm-provider-abstraction/spec.md`](specs/002-llm-provider-abstraction/spec.md) | LLM provider abstraction — requirements + acceptance criteria |
-| [`specs/002-llm-provider-abstraction/quickstart.md`](specs/002-llm-provider-abstraction/quickstart.md) | Recipe for adding a new LLM provider |
+| [`specs/002-llm-provider-abstraction/quickstart.md`](specs/002-llm-provider-abstraction/quickstart.md) | Recipe for adding a new LLM provider (human-readable narrative) |
 | [`ARCHITECTURE_002_LLM_PROVIDER_ABSTRACTION.md`](ARCHITECTURE_002_LLM_PROVIDER_ABSTRACTION.md) | Full architectural overview of Feature 002 |
 | [`IMPLEMENTATION_JOURNAL_PHASE_5.md`](IMPLEMENTATION_JOURNAL_PHASE_5.md) | Implementation decisions — Phases 1–5 |
 | [`IMPLEMENTATION_JOURNAL_PHASE_6.md`](IMPLEMENTATION_JOURNAL_PHASE_6.md) | Implementation decisions — Phase 6 (polish) |
