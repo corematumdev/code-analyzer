@@ -656,3 +656,55 @@ The `is` check (not `==`) catches transformations that might happen in the deleg
 No production source files under `src/code_analyzer/` were modified in Phase 4.
 
 **Checkpoint US2 (partial)**: The "single-module change" extension property is verified for T049–T053. Tasks T055, T056, T057 (dispatch teardown, unknown-provider error message, and final pytest run) are addressed in the next task batch.
+
+---
+
+## T054 — SC-005 PR checklist item (manual review, no automated test)
+
+### What was done
+
+1. Verified the EchoProvider commit (`0d9ac0b`) diff using `git show --name-only`
+2. Confirmed every file in that commit is under `tests/`, `specs/`, or documentation — zero `src/code_analyzer/` paths
+3. Created `specs/002-llm-provider-abstraction/PR_CHECKLIST.md` with the formal reviewer checklist
+
+### Why it's done as a checklist, not a test
+
+An automated `git diff` test is fragile:
+- It depends on which branch is "main" (changes after squash/rebase)
+- It breaks when commits are re-ordered in interactive rebase
+- The property it checks is fundamentally social: "the developer didn't accidentally
+  sneak a production code change into the EchoProvider PR"
+
+A PR checklist reviewed by a human is more durable for this class of property.
+The task spec explicitly drops the `[P]` marker and says "no new test file created".
+
+### Verification result
+
+```
+$ git show --name-only 0d9ac0b
+0d9ac0b... test(002-phase4-us2): add EchoProvider and with_echo_provider fixture (T049–T053)
+
+TASKS_EXPLAINED_002_PHASE_3.md
+specs/002-llm-provider-abstraction/tasks.md
+tests/_fixtures/__init__.py
+tests/_fixtures/echo_provider.py
+tests/conftest.py
+tests/unit/test_echo_provider.py
+tests/unit/test_provider.py
+```
+
+✅ No `src/code_analyzer/` path in the diff.
+SC-005 is satisfied: the EchoProvider addition modified zero production source files.
+
+### PR_CHECKLIST.md contents
+
+The checklist covers:
+- **SC-005** — EchoProvider commit path whitelist/blacklist with the verification command
+- **SC-001** — Full test suite must pass (928 passed, 111 skipped, 0 failed at time of writing)
+- **SC-002** — Anthropic SDK imported in exactly one source file (enforced by AST gate)
+- **FR-016** — Dispatch restored to production set after every test
+
+| File | Action |
+|---|---|
+| `specs/002-llm-provider-abstraction/PR_CHECKLIST.md` | Created |
+| `specs/002-llm-provider-abstraction/tasks.md` | T054 marked `[X]` |
