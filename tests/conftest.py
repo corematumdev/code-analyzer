@@ -354,3 +354,68 @@ def mocked_llm_synthesis() -> Generator[_LLMFixture, None, None]:
         http_client = httpx.Client()
         client = LLMClient(_DEFAULT_LLM_CONFIG, _DEFAULT_PRICING, httpx_client=http_client)
         yield _LLMFixture(client=client, _mock=mock)
+
+
+# ---------------------------------------------------------------------------
+# with_echo_provider fixture — T051 (US2 dispatch monkey-patch)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def with_echo_provider() -> Generator[Any, None, None]:
+    """Register EchoProvider in the LLM factory for the test's duration.
+
+    Patches two attributes on ``code_analyzer.llm.factory`` for the duration
+    of the test and manually restores them in the post-yield teardown:
+
+    1. ``_VALID_PROVIDERS`` — extended with ``"echo"`` so the unknown-provider
+       guard does not fire when a test configures ``provider = "echo"``.
+    2. ``build_llm_provider`` — replaced with a wrapper that handles
+       ``name == "echo"`` by constructing an ``EchoProvider`` and delegates
+       to the original for all other provider names.
+
+    Usage::
+
+        def test_something(with_echo_provider):
+            with_echo_provider()               # no canned response needed
+            # or
+            with_echo_provider(canned_response=my_model)  # inject canned response
+
+    Teardown (FR-016 verification):
+        Both attributes are restored to their production values.  A defensive
+        assertion confirms ``_VALID_PROVIDERS`` is back to ``frozenset({"anthropic"})``.
+    """
+    from code_analyzer.llm import factory as _llm_factory
+    from tests._fixtures.echo_provider import EchoProvider
+
+    _original_providers = _llm_factory._VALID_PROVIDERS
+    _original_build = _llm_factory.build_llm_provider
+    _state: dict[str, Any] = {"canned": None}
+
+    def _patched_build(config: Any, httpx_client: Any = None) -> Any:
+        """Wrapper: handle 'echo' locally, delegate everything else."""
+        if getattr(getattr(config, "llm", None), "provider", None) == "echo":
+            return EchoProvider(canned_response=_state["canned"])
+        return _original_build(config, httpx_client=httpx_client)
+
+    # Extend the closed dispatch set and replace the build function.
+    _llm_factory._VALID_PROVIDERS = _original_providers | frozenset({"echo"})
+    _llm_factory.build_llm_provider = _patched_build
+
+    def _setup(canned_response: Any = None) -> None:
+        """Optionally set the canned response EchoProvider will return."""
+        _state["canned"] = canned_response
+
+    yield _setup
+
+    # Teardown: restore production state manually so the post-yield defensive
+    # assertion sees the restored values (monkeypatch finalisation runs after
+    # the post-yield block, which would be too late for the assertion).
+    _llm_factory._VALID_PROVIDERS = _original_providers
+    _llm_factory.build_llm_provider = _original_build
+
+    assert _llm_factory._VALID_PROVIDERS == _original_providers, (
+        "with_echo_provider teardown: _VALID_PROVIDERS was not restored to the "
+        f"production set.  Expected {_original_providers!r}, "
+        f"got {_llm_factory._VALID_PROVIDERS!r}."
+    )

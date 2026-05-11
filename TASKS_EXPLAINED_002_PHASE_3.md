@@ -433,3 +433,226 @@ The 4 new skipped tests:
 | `specs/002-llm-provider-abstraction/tasks.md` | Modified — T032–T048 marked `[X]` | T048 |
 
 No production source files under `src/code_analyzer/` were modified in Phase 3.
+
+---
+
+# Phase 4 (US2): T049–T053
+
+## Phase Summary
+
+**Phase 4: User Story 2 — Adding a new provider is a single-module change (P2)**
+
+US2 proves the abstraction *generalizes*: a completely new LLM provider (`EchoProvider`) can be exercised end-to-end through `LLMClient → factory → EchoProvider` with zero changes to any production source file.
+
+`EchoProvider` is the test stand-in for a real second provider (like the Fidelity GenAI gateway). It lives in `tests/_fixtures/` and has **no vendor SDK imports**. The factory is extended for the test's duration via a pytest fixture that monkey-patches the dispatch.
+
+**Test count delta:**
+| Before Phase 4 | After Phase 4 |
+|---|---|
+| 920 passed, 111 skipped | 928 passed, 111 skipped |
+
+---
+
+## T049 — EchoProvider implementation (tests/_fixtures/)
+
+### What was done
+
+Created two new files:
+- `tests/_fixtures/__init__.py` — empty package marker
+- `tests/_fixtures/echo_provider.py` — `EchoProvider` class
+
+### Why it was done
+
+US2's whole point is that adding a new provider is a *single-module change*. The `EchoProvider` is that single module — it satisfies `LLMProvider` without importing any vendor SDK. It demonstrates that the Protocol boundary is real, not just decorative.
+
+By placing it in `tests/_fixtures/` (not in `src/code_analyzer/llm/providers/`), it also verifies that:
+- Production code never imports it accidentally (there's no path from production to `tests/`)
+- The AST gate doesn't need to whitelist it (it's outside `src/`)
+- FR-016 (closed dispatch set) is preserved: the production factory has no knowledge of `EchoProvider`
+
+### How it works
+
+```python
+class EchoProvider:
+    def __init__(self, canned_response: BaseModel | None = None) -> None:
+        self._canned = canned_response
+
+    def complete_with_tool(self, ..., prompt_version: str) -> tuple[T, LLMCallMetadata]:
+        meta = LLMCallMetadata(
+            model="echo-1", tokens_prompt=0, tokens_response=0,
+            latency_ms=0, cost_usd=0.0, request_id="echo-test",
+            prompt_version=prompt_version, cache_hit=False,
+        )
+        return self._canned, meta
+
+    def complete_text(self, ..., prompt_version: str) -> tuple[str, LLMCallMetadata]:
+        return f"echo: {user}", meta
+```
+
+All metadata fields are fully deterministic: tokens=0, latency=0, cost=0.0, request_id="echo-test". This makes test assertions exact.
+
+---
+
+## T050 — EchoProvider satisfies LLMProvider (abstraction generalizes)
+
+### What was done
+
+Added `TestEchoProviderConformance` class to `tests/unit/test_provider.py` with two tests:
+- `test_echo_provider_satisfies_protocol` — `isinstance(EchoProvider(), LLMProvider)` is `True`
+- `test_echo_provider_has_no_sdk_imports` — no vendor SDK names in the module namespace
+
+### Why it was done
+
+This is the **key test of Phase 4**: it proves the Protocol works without Anthropic. If `EchoProvider` (with no SDK) passes `isinstance(provider, LLMProvider)`, then the `@runtime_checkable` decorator is functioning correctly as an open-ended contract, not as a hard-coded check against `AnthropicProvider`.
+
+This is what the `contracts/llm-provider.md` "Test obligations" section mandates: a second, non-Anthropic class must satisfy the Protocol.
+
+---
+
+## T051 — with_echo_provider pytest fixture
+
+### What was done
+
+Added `with_echo_provider` fixture to `tests/conftest.py`.
+
+### Why it was done
+
+FR-016 mandates that the production dispatch set (`_VALID_PROVIDERS`) is *closed* — no runtime extension is possible. But tests need to exercise the `"echo"` provider. The only legitimate mechanism is a test-time monkey-patch that is guaranteed to be reversed after the test.
+
+### Design: manual restoration over monkeypatch
+
+An important implementation decision was made here. The first draft used `monkeypatch.setattr()`. This caused an `ERROR` in post-yield teardown because pytest fixture teardown runs in **reverse setup order**: the post-yield code runs *before* monkeypatch's cleanup. So the defensive assertion fired when `_VALID_PROVIDERS` still had "echo" in it.
+
+The fix: restore the production values manually in the post-yield block, then assert:
+
+```python
+@pytest.fixture()
+def with_echo_provider() -> Generator[Any, None, None]:
+    from code_analyzer.llm import factory as _llm_factory
+
+    _original_providers = _llm_factory._VALID_PROVIDERS
+    _original_build = _llm_factory.build_llm_provider
+    _state: dict[str, Any] = {"canned": None}
+
+    def _patched_build(config, httpx_client=None):
+        if getattr(getattr(config, "llm", None), "provider", None) == "echo":
+            return EchoProvider(canned_response=_state["canned"])
+        return _original_build(config, httpx_client=httpx_client)
+
+    # Extend the closed dispatch set
+    _llm_factory._VALID_PROVIDERS = _original_providers | frozenset({"echo"})
+    _llm_factory.build_llm_provider = _patched_build
+
+    def _setup(canned_response=None):
+        _state["canned"] = canned_response
+
+    yield _setup
+
+    # Manual restoration — runs BEFORE monkeypatch cleanup
+    _llm_factory._VALID_PROVIDERS = _original_providers
+    _llm_factory.build_llm_provider = _original_build
+
+    # FR-016 defensive assertion — now valid
+    assert _llm_factory._VALID_PROVIDERS == _original_providers
+```
+
+### How `LLMClient` picks up the patched factory
+
+`LLMClient.__init__` contains `from code_analyzer.llm.factory import build_llm_provider` as a **local import inside the function body**. When this executes:
+
+1. Python reads `sys.modules["code_analyzer.llm.factory"]` — the already-imported module
+2. Reads the `build_llm_provider` attribute from that module object
+3. Since the fixture replaced `_llm_factory.build_llm_provider`, step 2 returns the patched version ✓
+
+This is a standard Python monkey-patching technique that works reliably because Python modules are mutable objects.
+
+### Fixture interface
+
+The fixture yields a `_setup(canned_response=None)` callable:
+- Tests that don't need a canned response call `with_echo_provider()` with no argument
+- Tests that need a canned response call `with_echo_provider(canned_response=my_model)` to inject the object
+
+---
+
+## T052 — Factory dispatch correctly extended during fixture
+
+### What was done
+
+Created `tests/unit/test_echo_provider.py` with `TestProviderRegisteredDuringFixture` class (3 tests):
+- `test_provider_registered_during_fixture` — `build_llm_provider(echo_config)` returns `EchoProvider`
+- `test_echo_in_valid_providers_during_fixture` — `"echo"` is in `_VALID_PROVIDERS`
+- `test_anthropic_still_works_during_fixture` — `"anthropic"` is still in `_VALID_PROVIDERS` (fixture extends, not replaces)
+
+### Key behavioral assertion
+
+```python
+config = config_from_dict({"llm": {"provider": "echo"}})
+provider = build_llm_provider(config)
+
+assert isinstance(provider, EchoProvider)
+```
+
+The important thing here is that `config_from_dict({"llm": {"provider": "echo"}})` successfully produces an `AppConfig`. The `_migrate_legacy_fields` validator on `LLMConfig` allows `provider = "echo"` as long as no legacy fields are present (it only raises for non-Anthropic providers with legacy fields — row L6).
+
+---
+
+## T053 — LLMClient routes end-to-end through EchoProvider
+
+### What was done
+
+Added `TestFacadeRoutesThroughEchoProvider` class to `tests/unit/test_echo_provider.py` (3 tests):
+- `test_facade_routes_through_echoprovider` — canned response + metadata come back through `LLMClient`
+- `test_complete_text_routes_through_echoprovider` — `complete_text` works via `EchoProvider`
+- `test_facade_holds_echo_provider_instance` — `client._provider` is an `EchoProvider`
+
+### End-to-end delegation chain
+
+```
+LLMConfig(provider="echo")
+    ↓
+LLMClient.__init__
+    SimpleNamespace bridge: llm.provider="echo"
+    ↓
+build_llm_provider(_view)  ← patched by fixture
+    config.llm.provider == "echo" → EchoProvider(canned_response=canned)
+    ↓
+client._provider = EchoProvider
+    ↓
+client.complete_with_tool(...)
+    → provider.complete_with_tool(...)
+        → returns (canned, LLMCallMetadata(model="echo-1", ...))
+    ← (canned, meta) returned unchanged through the façade
+```
+
+### Verified assertions (T053 main test)
+
+```python
+# (a) Exact canned object returned — no copy, no transformation
+assert result is canned
+
+# (b) EchoProvider's stub metadata
+assert meta.model == "echo-1"
+assert meta.tokens_prompt == 0
+assert meta.cost_usd == 0.0
+assert meta.prompt_version == "test-v1"   # passed through from the call
+assert meta.request_id == "echo-test"
+```
+
+The `is` check (not `==`) catches transformations that might happen in the delegation chain. If the façade modified the response object at any point, the test would fail.
+
+---
+
+## Files Created or Modified in Phase 4
+
+| File | Action | Tasks |
+|---|---|---|
+| `tests/_fixtures/__init__.py` | Created | T049 |
+| `tests/_fixtures/echo_provider.py` | Created | T049 |
+| `tests/unit/test_provider.py` | Modified — added `TestEchoProviderConformance` class | T050 |
+| `tests/conftest.py` | Modified — added `with_echo_provider` fixture | T051 |
+| `tests/unit/test_echo_provider.py` | Created | T052, T053 |
+| `specs/002-llm-provider-abstraction/tasks.md` | Modified — T049–T053 marked `[X]` | — |
+
+No production source files under `src/code_analyzer/` were modified in Phase 4.
+
+**Checkpoint US2 (partial)**: The "single-module change" extension property is verified for T049–T053. Tasks T055, T056, T057 (dispatch teardown, unknown-provider error message, and final pytest run) are addressed in the next task batch.

@@ -1,4 +1,4 @@
-"""Unit tests for LLMProvider Protocol — T010, T032.
+"""Unit tests for LLMProvider Protocol — T010, T032, T050.
 
 Covers contracts/llm-provider.md "Unit tests for the Protocol" obligations:
   - LLMProvider is importable from code_analyzer.llm.provider.
@@ -8,6 +8,7 @@ Covers contracts/llm-provider.md "Unit tests for the Protocol" obligations:
   - Protocol surface carries no SDK-specific types (no anthropic, openai, httpx).
 
 T032: Hard Gate II conformance — AnthropicProvider satisfies LLMProvider at runtime.
+T050: Abstraction generalizes — EchoProvider satisfies LLMProvider without any SDK.
 """
 
 from __future__ import annotations
@@ -198,3 +199,49 @@ class TestAnthropicProviderConformance:
         assert hasattr(AnthropicProvider, "complete_text"), (
             "AnthropicProvider is missing complete_text"
         )
+
+
+# ---------------------------------------------------------------------------
+# T050 — EchoProvider satisfies LLMProvider (abstraction generalizes)
+# ---------------------------------------------------------------------------
+
+
+class TestEchoProviderConformance:
+    """T050: prove the abstraction generalizes beyond the Anthropic implementation.
+
+    EchoProvider lives in tests/_fixtures/ and has NO vendor SDK imports.
+    It must still satisfy the LLMProvider Protocol, which is what makes it
+    a valid test stand-in — and what proves the Protocol is truly decoupled
+    from any particular SDK.
+
+    This is the test referenced in contracts/llm-provider.md §Test obligations:
+    "add a one-line assertion that a second, non-Anthropic class satisfies
+    the Protocol".
+    """
+
+    def test_echo_provider_satisfies_protocol(self) -> None:
+        """isinstance(EchoProvider(), LLMProvider) is True — no SDK required."""
+        from tests._fixtures.echo_provider import EchoProvider
+
+        from code_analyzer.llm.provider import LLMProvider
+
+        assert isinstance(EchoProvider(), LLMProvider), (
+            "EchoProvider does not satisfy the LLMProvider Protocol. "
+            "Check that complete_with_tool and complete_text are defined "
+            "with the correct signatures."
+        )
+
+    def test_echo_provider_has_no_sdk_imports(self) -> None:
+        """EchoProvider's module namespace must not contain any vendor SDK name.
+
+        This is the point of the exercise: a provider that satisfies the
+        Protocol without importing any vendor SDK.
+        """
+        import tests._fixtures.echo_provider as echo_mod
+
+        sdk_names = {"anthropic", "openai", "httpx"}
+        for sdk in sdk_names:
+            assert sdk not in vars(echo_mod), (
+                f"Vendor SDK '{sdk}' found in echo_provider.py's namespace. "
+                "EchoProvider must not import any vendor SDK."
+            )
