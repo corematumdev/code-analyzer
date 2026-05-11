@@ -25,6 +25,7 @@ CODE_ANALYZER_LIVE_LLM is set.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -112,10 +113,8 @@ def test_post_refactor_log_event_fields_match(tmp_path: Path) -> None:
             line = line.strip()
             if not line:
                 continue
-            try:
+            with contextlib.suppress(json.JSONDecodeError):
                 all_events.append(json.loads(line))
-            except json.JSONDecodeError:
-                pass  # skip malformed lines
 
     if not all_events:
         pytest.skip(

@@ -35,8 +35,9 @@ the run continues on a best-effort basis.
 ## Quick start
 
 ```bash
-uv sync                            # install all dependencies
-cp config.toml.example config.toml # adjust Neo4j credentials if needed
+uv sync --extra anthropic          # install with Anthropic provider support
+cp config.toml.example config.toml # adjust credentials / provider if needed
+export ANTHROPIC_API_KEY=sk-ant-...
 
 # Project cost before spending anything (zero LLM calls):
 code-analyzer scan multimodule-fixture/ --reset
@@ -55,6 +56,38 @@ code-analyzer synthesize --max-cost 2.00
 | Neo4j 5.x (default) | `--backend neo4j` | Production; queryable in Neo4j Browser |
 | JGF JSON file | `--backend jgf` | CI, air-gapped, quick local exploration |
 
+## LLM providers
+
+The analyzer uses a pluggable provider architecture (Feature 002). Select a
+provider via `config.toml`:
+
+```toml
+[llm]
+provider = "anthropic"      # only supported provider today; Feature 003 adds gateway
+temperature = 0.0           # pinned to 0.0 — do not change (Constitution Principle V)
+
+[llm.anthropic]
+model = "claude-sonnet-4-5"
+max_tokens = 4096
+api_key_env = "ANTHROPIC_API_KEY"   # name of the env var holding your key (not the key itself)
+```
+
+Install the matching provider extras:
+
+```bash
+pip install 'code-analyzer[anthropic]'      # or: uv add 'code-analyzer[anthropic]'
+```
+
+See [`config.toml.example`](config.toml.example) for the complete annotated
+configuration reference and
+[`specs/002-llm-provider-abstraction/quickstart.md`](specs/002-llm-provider-abstraction/quickstart.md)
+for the recipe to add a new provider (Feature 003+).
+
+**Backward compatibility**: pre-Feature-002 configurations that placed `model`,
+`max_tokens`, and `api_key_env` directly under `[llm]` (flat form) continue to
+work via automatic legacy-field migration (FR-015). New configurations should
+use the nested `[llm.anthropic]` form shown above.
+
 ## Project design documents
 
 | Document | Contents |
@@ -63,5 +96,8 @@ code-analyzer synthesize --max-cost 2.00
 | [`specs/001-mvp-pipeline/plan.md`](specs/001-mvp-pipeline/plan.md) | Architecture, data model, constitution check |
 | [`specs/001-mvp-pipeline/contracts/`](specs/001-mvp-pipeline/contracts/) | Per-component interface + error contracts |
 | [`specs/001-mvp-pipeline/quickstart.md`](specs/001-mvp-pipeline/quickstart.md) | Full setup guide, common operations, pitfalls |
+| [`specs/002-llm-provider-abstraction/spec.md`](specs/002-llm-provider-abstraction/spec.md) | LLM provider abstraction — requirements + acceptance criteria |
+| [`specs/002-llm-provider-abstraction/quickstart.md`](specs/002-llm-provider-abstraction/quickstart.md) | Recipe for adding a new LLM provider |
+| [`ARCHITECTURE_002_LLM_PROVIDER_ABSTRACTION.md`](ARCHITECTURE_002_LLM_PROVIDER_ABSTRACTION.md) | Full architectural overview of Feature 002 |
 | [`IMPLEMENTATION_JOURNAL_PHASE_5.md`](IMPLEMENTATION_JOURNAL_PHASE_5.md) | Implementation decisions — Phases 1–5 |
 | [`IMPLEMENTATION_JOURNAL_PHASE_6.md`](IMPLEMENTATION_JOURNAL_PHASE_6.md) | Implementation decisions — Phase 6 (polish) |

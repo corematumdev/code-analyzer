@@ -35,6 +35,20 @@ from code_analyzer.llm.types import (  # noqa: F401  (intentional re-exports)
     LLMUnexpectedError,
 )
 
+# Explicit re-export list so mypy --strict recognises these as public API
+# of this module (not just transitive imports).
+__all__ = [
+    "LLMAuthError",
+    "LLMCallMetadata",
+    "LLMClient",
+    "LLMConnectionError",
+    "LLMError",
+    "LLMModelDeprecatedError",
+    "LLMRateLimitError",
+    "LLMSchemaValidationError",
+    "LLMUnexpectedError",
+]
+
 if TYPE_CHECKING:
     import httpx
 
@@ -87,7 +101,10 @@ class LLMClient:
                 pricing_for=lambda _model: cost_pricing,
             ),
         )
-        self._provider: LLMProvider = build_llm_provider(_view, httpx_client=httpx_client)
+        self._provider: LLMProvider = build_llm_provider(
+            _view,  # type: ignore[arg-type]  # SimpleNamespace bridges LLMConfig → AppConfig
+            httpx_client=httpx_client,
+        )
 
     # ------------------------------------------------------------------
     # Public API — delegates to self._provider

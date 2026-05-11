@@ -1,9 +1,16 @@
 # config.toml.example — copy to config.toml and edit before first run.
 #
-# All values shown here are the defaults used when the key is absent.
+# This is the canonical post-Feature-002 form.
+# Pre-Feature-002 configurations that placed [llm].model, [llm].max_tokens,
+# and [llm].api_key_env at the top level under [llm] are still accepted via
+# the FR-015 legacy-field migration; however, new configurations should use
+# the nested [llm.<provider>] sub-table form shown here.
+#
+# All values shown are the defaults used when the key is absent.
 # Every key can be overridden via environment variable using the prefix
-# CODE_ANALYZER_ and double-underscores for nesting:
-#   CODE_ANALYZER_LLM__MODEL=claude-sonnet-4-5
+# CODE_ANALYZER_ and double-underscores for nesting, e.g.:
+#   CODE_ANALYZER_LLM__PROVIDER=anthropic
+#   CODE_ANALYZER_LLM__ANTHROPIC__MODEL=claude-sonnet-4-5
 #   CODE_ANALYZER_GRAPH__BACKEND=jgf
 #   CODE_ANALYZER_GRAPH__NEO4J__URI=bolt://myserver:7687
 #
@@ -13,15 +20,42 @@
 # LLM
 # ---------------------------------------------------------------------------
 [llm]
-# Anthropic model identifier.
-# Constitution Principle V: temperature MUST be 0.0 — do not change.
-model = "claude-sonnet-4-5"
+# Selects which LLM provider implementation to use.
+# Currently supported: "anthropic"
+# Future providers (Feature 003+) add their own [llm.<name>] sub-table below.
+provider = "anthropic"
+
+# Constitution Principle V: temperature MUST be 0.0 for reproducibility.
+# This field is provider-neutral and stays at the top [llm] level.
 temperature = 0.0
+
+[llm.anthropic]
+# Anthropic model identifier.
+model = "claude-sonnet-4-5"
+
+# Maximum tokens the model may produce per call.
 max_tokens = 4096
 
 # Name of the environment variable that holds your Anthropic API key.
 # The key is read at runtime; never put the actual key value here.
 api_key_env = "ANTHROPIC_API_KEY"
+
+# ---------------------------------------------------------------------------
+# To use a different provider (Feature 003+), set [llm].provider above and
+# add the provider-specific sub-table here.  Example (gateway, not yet shipped):
+#
+# [llm]
+# provider = "gateway"
+#
+# [llm.gateway]
+# model = "claude-sonnet-4-5"
+# endpoint = "https://genai.example.com/api/v1"
+# oauth2_client_id_env = "GATEWAY_CLIENT_ID"
+# oauth2_client_secret_env = "GATEWAY_CLIENT_SECRET"
+#
+# Install the provider SDK extras before using it:
+#   pip install 'code-analyzer[gateway]'  (or: uv add 'code-analyzer[gateway]')
+# ---------------------------------------------------------------------------
 
 # ---------------------------------------------------------------------------
 # Graph backend
